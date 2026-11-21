@@ -20,6 +20,7 @@ const navItems: NavItem[] = [
   { label: 'Students',   icon: 'group',           path: '/students',         roles: ['ADMIN', 'TEACHER'] },
   { label: 'Classes',    icon: 'class',           path: '/classes',          roles: ['ADMIN', 'TEACHER', 'ASSISTANT'] },
   { label: 'Exams',      icon: 'description',     path: '/exams',            roles: ['ADMIN', 'TEACHER', 'ASSISTANT'] },
+  { label: 'Directory',  icon: 'folder_open',     path: '/directory',        roles: ['ADMIN', 'TEACHER', 'ASSISTANT'] },
   { label: 'Settings',   icon: 'settings',        path: '/settings',         roles: ['ADMIN', 'TEACHER', 'ASSISTANT', 'STUDENT'] },
 ];
 

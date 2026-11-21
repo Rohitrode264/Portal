@@ -12,6 +12,7 @@ import examRoutes from './routes/exam.routes';
 import studentRoutes from './routes/student.routes';
 import liveExamRoutes from './routes/liveExam.routes';
 import uploadRoutes from './routes/upload.routes';
+import directoryRoutes from './routes/directory.routes';
 
 dotenv.config();
 
@@ -32,6 +33,7 @@ app.use('/api/exams', examRoutes);
 app.use('/api/student', studentRoutes);
 app.use('/api/live-exams', liveExamRoutes);
 app.use('/api/upload', uploadRoutes);
+app.use('/api/directory', directoryRoutes);
 
 app.get('/health', (req, res) => {
     res.json({ status: 'OK', service: 'Portal API' });

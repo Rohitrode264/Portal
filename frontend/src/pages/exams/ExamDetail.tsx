@@ -7,12 +7,13 @@ import {
   Loader2, ArrowLeft, Plus, CheckCircle2, Lock, Unlock,
   Trash2, Clock, Calendar, ChevronDown, ChevronUp,
   FlaskConical, Atom, Calculator, Leaf, Zap, AlertCircle,
-  CheckCheck, Radio, Pencil, X, Save, Info, Trophy, ImagePlus, Download
+  CheckCheck, Radio, Pencil, X, Save, Info, Trophy, ImagePlus, Download, BookOpen
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { RichTextEditor } from '../../components/RichTextEditor';
 import { RichTextDisplay } from '../../components/RichTextDisplay';
 import { ImportQuestionsModal } from '../../components/ImportQuestionsModal';
+import { DirectoryQuestionPickerModal } from '../../components/directory/DirectoryQuestionPickerModal';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type Question = {
@@ -20,7 +21,7 @@ type Question = {
   text: string;
   diagramUrl?: string;
   diagramUrls?: string[];
-  options: string[];
+  options: string[]; 
   correctAnswer: string;
   marks: number;
   negativeMarks: number;
@@ -437,6 +438,7 @@ export function ExamDetail() {
   const [scheduleDate, setScheduleDate] = useState('');
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showDirectoryPicker, setShowDirectoryPicker] = useState(false);
   const addTextRef = useRef<HTMLTextAreaElement>(null);
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -1092,7 +1094,7 @@ export function ExamDetail() {
               <>
                 {/* Action Buttons Row */}
                 {!adding && (
-                  <div className="flex gap-2">
+                  <div className="flex flex-col sm:flex-row gap-2">
                     <button
                       onClick={() => { setAdding(true); setEditingQId(null); }}
                       className="flex-1 bg-white rounded-2xl border border-gray-100 overflow-hidden flex items-center gap-3 p-5 text-gray-400 hover:text-gray-700 hover:bg-gray-50 transition-all group"
@@ -1108,15 +1110,28 @@ export function ExamDetail() {
                       </div>
                     </button>
                     <button
-                      onClick={() => setShowImportModal(true)}
-                      className="bg-white rounded-2xl border border-gray-100 overflow-hidden flex items-center gap-3 px-5 py-4 hover:border-indigo-200 hover:bg-indigo-50/30 transition-all group"
-                      style={{ minWidth: 180 }}
+                      onClick={() => setShowDirectoryPicker(true)}
+                      className="bg-white rounded-2xl border border-indigo-100 hover:border-indigo-300 overflow-hidden flex items-center gap-3 px-5 py-4 hover:bg-indigo-50/40 transition-all group shadow-2xs"
+                      style={{ minWidth: 200 }}
                     >
                       <div className="w-8 h-8 rounded-xl bg-indigo-50 group-hover:bg-indigo-100 flex items-center justify-center transition-all">
-                        <Download size={15} className="text-indigo-500" />
+                        <BookOpen size={15} className="text-indigo-600" />
                       </div>
                       <div className="text-left">
-                        <span className="font-semibold text-sm block text-indigo-600">Import</span>
+                        <span className="font-semibold text-sm block text-indigo-700">Add from Directory</span>
+                        <span className="text-xs text-gray-400">PDF Question Bank</span>
+                      </div>
+                    </button>
+                    <button
+                      onClick={() => setShowImportModal(true)}
+                      className="bg-white rounded-2xl border border-gray-100 overflow-hidden flex items-center gap-3 px-5 py-4 hover:border-gray-200 hover:bg-gray-50 transition-all group"
+                      style={{ minWidth: 160 }}
+                    >
+                      <div className="w-8 h-8 rounded-xl bg-gray-100 group-hover:bg-gray-200 flex items-center justify-center transition-all">
+                        <Download size={15} className="text-gray-600" />
+                      </div>
+                      <div className="text-left">
+                        <span className="font-semibold text-sm block text-gray-700">Import</span>
                         <span className="text-xs text-gray-400">From other exams</span>
                       </div>
                     </button>
@@ -1158,7 +1173,26 @@ export function ExamDetail() {
                   <Radio size={20} className="text-gray-300" />
                 </div>
                 <p className="text-sm font-semibold text-gray-500">No questions yet</p>
-                <p className="text-xs text-gray-400 mt-1">Use the form above to start adding questions.</p>
+                <p className="text-xs text-gray-400 mt-1 max-w-sm mx-auto">
+                  Add questions manually, import from existing exams, or pick MCQs directly from your Question Bank Directory.
+                </p>
+                {canEdit && activeSection.status !== 'READY' && (
+                  <div className="flex items-center justify-center gap-3 mt-4">
+                    <button
+                      onClick={() => { setAdding(true); setEditingQId(null); }}
+                      className="px-3.5 h-9 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700 transition-colors"
+                    >
+                      + Add Manually
+                    </button>
+                    <button
+                      onClick={() => setShowDirectoryPicker(true)}
+                      className="px-4 h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm transition-all"
+                    >
+                      <BookOpen size={14} />
+                      <span>Add from Directory</span>
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-2">
@@ -1352,6 +1386,17 @@ export function ExamDetail() {
         isOpen={showImportModal}
         onClose={() => setShowImportModal(false)}
         examId={id!}
+        subject={activeTab}
+        onImported={fetchExam}
+      />
+
+      {/* Directory Question Picker Modal */}
+      <DirectoryQuestionPickerModal
+        isOpen={showDirectoryPicker}
+        onClose={() => setShowDirectoryPicker(false)}
+        examId={id!}
+        examClassName={exam?.className}
+        examGroup={exam?.group}
         subject={activeTab}
         onImported={fetchExam}
       />

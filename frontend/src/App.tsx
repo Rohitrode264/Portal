@@ -23,6 +23,8 @@ import { SettingsPage } from './pages/student/SettingsPage';
 import { ExamResultsView } from './pages/exams/ExamResultsView';
 import { StudentResultView } from './pages/student/StudentResultView';
 import { CalendarPage } from './pages/CalendarPage';
+import { DirectoryPage } from './pages/directory/DirectoryPage';
+import { DirectoryDetailPage } from './pages/directory/DirectoryDetailPage';
 
 function ProtectedRoute({ children, allowedRoles }: { children: React.ReactNode, allowedRoles: string[] }) {
   const { isAuthenticated, user } = useAuth();
@@ -124,6 +126,18 @@ function App() {
           <Route path="/exams" element={
             <ProtectedRoute allowedRoles={['ADMIN', 'TEACHER', 'ASSISTANT', 'STUDENT']}>
               <ExamsPage />
+            </ProtectedRoute>
+          } />
+
+          <Route path="/directory" element={
+            <ProtectedRoute allowedRoles={['ADMIN', 'TEACHER', 'ASSISTANT']}>
+              <DirectoryPage />
+            </ProtectedRoute>
+          } />
+
+          <Route path="/directory/:id" element={
+            <ProtectedRoute allowedRoles={['ADMIN', 'TEACHER', 'ASSISTANT']}>
+              <DirectoryDetailPage />
             </ProtectedRoute>
           } />
           
