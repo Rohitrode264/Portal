@@ -1,19 +1,21 @@
 import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { api } from '../../lib/api';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import {
   Loader2, ArrowLeft, Plus, CheckCircle2, Lock, Unlock,
   Trash2, Clock, Calendar, ChevronDown, ChevronUp,
   FlaskConical, Atom, Calculator, Leaf, Zap, AlertCircle,
-  CheckCheck, Radio, Pencil, X, Save, Info, Trophy, ImagePlus, Download, BookOpen
+  CheckCheck, Radio, Pencil, X, Save, Info, Trophy, ImagePlus, Download, BookOpen, Printer
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { RichTextEditor } from '../../components/RichTextEditor';
 import { RichTextDisplay } from '../../components/RichTextDisplay';
+import { extractImageFromDataTransfer, uploadDiagramToS3 } from '../../lib/uploadDiagram';
 import { ImportQuestionsModal } from '../../components/ImportQuestionsModal';
-import { DirectoryQuestionPickerModal } from '../../components/directory/DirectoryQuestionPickerModal';
+import { ExamPaperPrintModal } from '../../components/exams/ExamPaperPrintModal';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 type Question = {
@@ -22,7 +24,7 @@ type Question = {
   diagramUrl?: string;
   diagramUrls?: string[];
   options: string[]; 
-  correctAnswer: string;
+  correctAnswer:  string;
   marks: number;
   negativeMarks: number;
   difficulty: string;
@@ -113,40 +115,46 @@ function QuestionForm({
   defaultNegativeMarks?: number;
 }) {
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [isDraggingDiagram, setIsDraggingDiagram] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const uploadDiagramFile = async (file: File) => {
+    setUploadingImage(true);
+    const toastId = toast.loading('Uploading diagram to S3…');
+    try {
+      const publicUrl = await uploadDiagramToS3(file, 2);
+      onChange({ ...value, diagramUrls: [...value.diagramUrls, publicUrl] });
+      toast.success('Diagram uploaded to S3!', { id: toastId });
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || 'Failed to upload image. Check AWS credentials.', { id: toastId });
+    } finally {
+      setUploadingImage(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    
-    if (file.size > 2 * 1024 * 1024) {
-      toast.error('Image must be less than 2MB');
-      return;
-    }
+    await uploadDiagramFile(file);
+  };
 
-    setUploadingImage(true);
-    try {
-      const res = await api.post('/upload/presign', {
-        fileName: file.name,
-        contentType: file.type
-      });
-      
-      const { presignedUrl, publicUrl } = res.data;
-      
-      await fetch(presignedUrl, {
-        method: 'PUT',
-        body: file,
-        headers: { 'Content-Type': file.type }
-      });
-      
-      onChange({ ...value, diagramUrls: [...value.diagramUrls, publicUrl] });
-      toast.success('Diagram uploaded!');
-    } catch (err) {
-      console.error(err);
-      toast.error('Failed to upload image. Check AWS credentials.');
-    } finally {
-      setUploadingImage(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
+  const handleDiagramPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const imageFile = extractImageFromDataTransfer(e.clipboardData);
+    if (!imageFile) return;
+    e.preventDefault();
+    e.stopPropagation();
+    uploadDiagramFile(imageFile);
+  };
+
+  const handleDiagramDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingDiagram(false);
+    const imageFile = extractImageFromDataTransfer(e.dataTransfer);
+    if (imageFile) {
+      uploadDiagramFile(imageFile);
     }
   };
 
@@ -214,15 +222,31 @@ function QuestionForm({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploadingImage}
-            className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors inline-flex"
+          <div
+            tabIndex={0}
+            onPaste={handleDiagramPaste}
+            onDragOver={(e) => { e.preventDefault(); setIsDraggingDiagram(true); }}
+            onDragLeave={() => setIsDraggingDiagram(false)}
+            onDrop={handleDiagramDrop}
+            className={`flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl border border-dashed transition-colors focus:outline-none focus:border-primary ${
+              isDraggingDiagram
+                ? 'border-primary bg-primary-container/25'
+                : 'border-gray-300 bg-gray-50/70'
+            }`}
           >
-            {uploadingImage ? <Loader2 size={14} className="animate-spin" /> : <ImagePlus size={14} />}
-            {uploadingImage ? 'Uploading...' : 'Attach Image'}
-          </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploadingImage}
+              className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors inline-flex cursor-pointer"
+            >
+              {uploadingImage ? <Loader2 size={14} className="animate-spin" /> : <ImagePlus size={14} />}
+              {uploadingImage ? 'Uploading to S3…' : 'Attach Image'}
+            </button>
+            <span className="text-[11px] font-medium text-gray-500">
+              or click here &amp; press <kbd className="px-1.5 py-0.5 rounded bg-gray-200/70 font-mono text-[10px]">Ctrl+V</kbd> / drop image to upload to S3
+            </span>
+          </div>
           
           <input 
             type="file" 
@@ -396,9 +420,11 @@ function QuestionForm({
 // ─── Main Component ───────────────────────────────────────────────────────────
 export function ExamDetail() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
+  const initialSubjectParam = searchParams.get('subject')?.toUpperCase() || '';
   const [exam, setExam] = useState<Exam | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<string>(initialSubjectParam);
 
   // Add question state
   const [adding, setAdding] = useState(false);
@@ -438,7 +464,7 @@ export function ExamDetail() {
   const [scheduleDate, setScheduleDate] = useState('');
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [showImportModal, setShowImportModal] = useState(false);
-  const [showDirectoryPicker, setShowDirectoryPicker] = useState(false);
+  const [showPrintModal, setShowPrintModal] = useState(false);
   const addTextRef = useRef<HTMLTextAreaElement>(null);
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -470,7 +496,10 @@ export function ExamDetail() {
       const res = await api.get(`/exams/${id}`);
       const data: Exam = res.data.exam;
       setExam(data);
-      if (!activeTab && data.sections.length > 0) setActiveTab(data.sections[0].subject);
+      const hasMatchingSection = activeTab && data.sections.some((s) => s.subject === activeTab);
+      if ((!activeTab || !hasMatchingSection) && data.sections.length > 0) {
+        setActiveTab(data.sections[0].subject);
+      }
       // Sync meta draft with loaded exam data
       setMetaDraft({
         title: data.title,
@@ -696,7 +725,7 @@ export function ExamDetail() {
 
   return (
     <DashboardLayout>
-      <div className="max-w-3xl mx-auto space-y-5">
+      <div className="max-w-3xl mx-auto space-y-5 pb-24">
 
         {/* ── Header ─────────────────────────────────────────────────────────── */}
         <div className="flex items-center gap-3">
@@ -770,6 +799,16 @@ export function ExamDetail() {
               </div>
             )}
             
+            {exam.sections.some(s => s.questions.length > 0) && (
+              <button
+                onClick={() => setShowPrintModal(true)}
+                className="flex items-center gap-1.5 bg-white text-gray-800 border border-gray-200 px-3.5 py-2 rounded-xl font-bold text-xs hover:bg-gray-50 hover:border-gray-300 transition-all shadow-2xs cursor-pointer"
+                title="Download or print exam paper with answers"
+              >
+                <Printer size={13} className="text-indigo-600" />
+                Download Paper
+              </button>
+            )}
             {(exam.status === 'LIVE' || exam.status === 'PUBLISHED') && exam.canMonitor && (
               <button
                 onClick={() => navigate(`/exams/${exam._id}/monitor`)}
@@ -1110,16 +1149,16 @@ export function ExamDetail() {
                       </div>
                     </button>
                     <button
-                      onClick={() => setShowDirectoryPicker(true)}
-                      className="bg-white rounded-2xl border border-indigo-100 hover:border-indigo-300 overflow-hidden flex items-center gap-3 px-5 py-4 hover:bg-indigo-50/40 transition-all group shadow-2xs"
+                      onClick={() => navigate(`/exams/${id}/directory?subject=${activeTab}`)}
+                      className="bg-surface-container-lowest rounded-2xl border border-outline-variant hover:border-primary overflow-hidden flex items-center gap-3 px-5 py-4 hover:bg-surface-container transition-all group shadow-2xs cursor-pointer"
                       style={{ minWidth: 200 }}
                     >
-                      <div className="w-8 h-8 rounded-xl bg-indigo-50 group-hover:bg-indigo-100 flex items-center justify-center transition-all">
-                        <BookOpen size={15} className="text-indigo-600" />
+                      <div className="w-8 h-8 rounded-xl bg-primary text-on-primary flex items-center justify-center transition-all">
+                        <BookOpen size={15} />
                       </div>
                       <div className="text-left">
-                        <span className="font-semibold text-sm block text-indigo-700">Add from Directory</span>
-                        <span className="text-xs text-gray-400">PDF Question Bank</span>
+                        <span className="font-semibold text-sm block text-on-surface">Add from Directory</span>
+                        <span className="text-xs text-on-surface-variant">Browse by category</span>
                       </div>
                     </button>
                     <button
@@ -1185,8 +1224,8 @@ export function ExamDetail() {
                       + Add Manually
                     </button>
                     <button
-                      onClick={() => setShowDirectoryPicker(true)}
-                      className="px-4 h-9 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm transition-all"
+                      onClick={() => navigate(`/exams/${id}/directory?subject=${activeTab}`)}
+                      className="px-4 h-9 rounded-full bg-primary hover:brightness-110 text-xs font-semibold text-on-primary flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
                     >
                       <BookOpen size={14} />
                       <span>Add from Directory</span>
@@ -1329,31 +1368,46 @@ export function ExamDetail() {
               </div>
             )}
 
-            {/* ── Approve Section ───────────────────────────────────────────── */}
-            {canEdit && activeSection.status !== 'READY' && activeSection.questions.length > 0 && (
-              <div className="bg-white rounded-2xl border border-gray-100 p-4 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-gray-700">
-                    Done with {activeSection.subject.charAt(0) + activeSection.subject.slice(1).toLowerCase()}?
-                  </p>
-                  <p className="text-xs text-gray-400 font-medium mt-0.5">
-                    Approving this section locks it. No further edits will be allowed.
-                  </p>
-                </div>
-                <button
-                  onClick={handleApproveSection}
-                  disabled={actionLoading === 'approve'}
-                  className="flex items-center gap-2 bg-emerald-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm hover:bg-emerald-700 transition-all disabled:opacity-50 shrink-0"
-                >
-                  {actionLoading === 'approve' ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-                  Approve Section
-                </button>
-              </div>
-            )}
           </div>
         )}
 
       </div>
+
+      {/* Floating Approve Section Bar (portaled to body so it floats while scrolling) */}
+      {canEdit &&
+        activeSection &&
+        activeSection.status !== 'READY' &&
+        activeSection.questions.length > 0 &&
+        createPortal(
+          <div className="fixed bottom-20 lg:bottom-6 inset-x-0 z-40 px-3 sm:px-6 pointer-events-none flex justify-center lg:pl-[264px]">
+            <div className="pointer-events-auto w-full max-w-xl rounded-full bg-surface-container-lowest/95 backdrop-blur-md border border-outline-variant shadow-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0 pl-1">
+                <p className="text-[13px] font-bold text-on-surface truncate">
+                  {activeSection.subject.charAt(0) + activeSection.subject.slice(1).toLowerCase()} ·{' '}
+                  {activeSection.questions.length}{' '}
+                  {activeSection.questions.length === 1 ? 'question' : 'questions'}
+                </p>
+                <p className="text-[11px] text-on-surface-variant truncate hidden sm:block">
+                  Approve when done — locking prevents further edits
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleApproveSection}
+                disabled={actionLoading === 'approve'}
+                className="h-9 px-4 sm:px-5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer shrink-0 shadow-xs"
+              >
+                {actionLoading === 'approve' ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <CheckCircle2 size={14} />
+                )}
+                <span>Approve Section</span>
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Image Expansion Modal */}
       <dialog 
@@ -1390,15 +1444,11 @@ export function ExamDetail() {
         onImported={fetchExam}
       />
 
-      {/* Directory Question Picker Modal */}
-      <DirectoryQuestionPickerModal
-        isOpen={showDirectoryPicker}
-        onClose={() => setShowDirectoryPicker(false)}
-        examId={id!}
-        examClassName={exam?.className}
-        examGroup={exam?.group}
-        subject={activeTab}
-        onImported={fetchExam}
+      {/* Print / Download Exam Paper Modal */}
+      <ExamPaperPrintModal
+        isOpen={showPrintModal}
+        onClose={() => setShowPrintModal(false)}
+        exam={exam}
       />
     </DashboardLayout>
   );

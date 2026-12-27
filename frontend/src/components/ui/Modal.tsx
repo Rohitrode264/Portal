@@ -14,7 +14,7 @@ interface ModalProps {
   hideCloseButton?: boolean;
 }
 
-const sizeMap = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-2xl' };
+const sizeMap = { sm: 'sm:max-w-sm', md: 'sm:max-w-lg', lg: 'sm:max-w-2xl' };
 
 export function Modal({
   isOpen, onClose, title, description, children, size = 'md', hideCloseButton = false,
@@ -22,72 +22,87 @@ export function Modal({
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [isOpen, onClose]);
+
   if (!mounted) return null;
 
   return createPortal(
     <AnimatePresence>
       {isOpen && (
-        <div className="relative z-50">
-          {/* Backdrop */}
+        <div className="relative z-[100]">
           <motion.div
             key="backdrop"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
+            transition={{ duration: 0.16 }}
             onClick={onClose}
-            className="fixed inset-0 z-50 bg-black/40"
+            className="fixed inset-0 z-[100] bg-black/50 backdrop-blur-[2px]"
             aria-hidden="true"
           />
 
-          {/* Scrollable Container */}
-          <div className="fixed inset-0 z-50 overflow-y-auto pointer-events-none">
-            <div className="flex min-h-full items-center justify-center p-4 sm:p-6">
-              {/* Panel */}
+          <div className="fixed inset-0 z-[100] overflow-y-auto pointer-events-none">
+            <div className="flex min-h-full items-end sm:items-center justify-center p-0 sm:p-6">
               <motion.div
                 key="panel"
-                initial={{ opacity: 0, scale: 0.97, y: 10 }}
+                initial={{ opacity: 0, scale: 0.97, y: 16 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                exit={{ opacity: 0, scale: 0.97, y: 10 }}
-                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                exit={{ opacity: 0, scale: 0.97, y: 16 }}
+                transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="modal-title"
-                style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
                 className={[
-                  'w-full pointer-events-auto my-auto relative',
-                  'rounded-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] border',
+                  'w-full pointer-events-auto my-auto relative max-h-[92dvh]',
+                  'rounded-t-[28px] sm:rounded-[28px] bg-surface-container-lowest border border-outline-variant shadow-2xl',
                   'flex flex-col overflow-hidden',
                   sizeMap[size],
                 ].join(' ')}
               >
-            {/* Header */}
-            <div style={{ borderColor: 'var(--border)' }} className="flex items-start justify-between px-6 py-5 border-b">
-              <div>
-                <h2 id="modal-title" style={{ color: 'var(--text)' }} className="text-[15px] font-semibold">
-                  {title}
-                </h2>
-                {description && (
-                  <p style={{ color: 'var(--text-muted)' }} className="text-[13px] mt-0.5">{description}</p>
-                )}
-              </div>
-              {!hideCloseButton && (
-                <button
-                  onClick={onClose}
-                  aria-label="Close modal"
-                  style={{ color: 'var(--text-muted)' }}
-                  className="ml-4 -mt-0.5 -mr-1 p-1.5 rounded-lg hover:bg-zinc-100 transition-colors shrink-0"
-                >
-                  <X size={16} />
-                </button>
-              )}
-            </div>
+                {/* Mobile sheet drag pill indicator */}
+                <div className="sm:hidden flex justify-center pt-3 pb-1 shrink-0">
+                  <div className="w-10 h-1 rounded-full bg-outline-variant" />
+                </div>
 
-            {/* Body */}
-            <div className="px-6 py-5">
-              {children}
-            </div>
-          </motion.div>
+                {/* Header */}
+                <div className="flex items-start justify-between gap-4 px-5 sm:px-6 py-4 sm:py-5 border-b border-outline-variant shrink-0">
+                  <div className="min-w-0">
+                    <h2 id="modal-title" className="text-base sm:text-[17px] font-bold text-on-surface tracking-tight">
+                      {title}
+                    </h2>
+                    {description && (
+                      <p className="text-xs sm:text-[13px] text-on-surface-variant mt-1 leading-relaxed">{description}</p>
+                    )}
+                  </div>
+                  {!hideCloseButton && (
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      aria-label="Close modal"
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container hover:text-on-surface transition-colors shrink-0 cursor-pointer"
+                    >
+                      <X size={18} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Scrollable Body */}
+                <div className="overflow-y-auto overscroll-contain px-5 sm:px-6 py-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+                  {children}
+                </div>
+              </motion.div>
             </div>
           </div>
         </div>

@@ -192,4 +192,41 @@ describe('LiveExamController Authorization', () => {
       expect(res.status).toHaveBeenCalledWith(403);
     });
   });
+
+  describe('endStudentExam', () => {
+    it('should allow ADMIN to end exam for a student in progress', async () => {
+      req.params = { id: 'exam123', studentId: 'CP001' };
+      req.user = { userId: 'admin1', role: 'ADMIN' };
+
+      (Exam.findById as any).mockResolvedValue({ status: 'LIVE', classId: 'cls1', group: 'PCM' });
+      (sectionService.getAllowedStudentCpIds as any).mockResolvedValue(null);
+
+      const mockSave = jest.fn() as any;
+      (ExamSession.findOne as any).mockResolvedValue({
+        examId: 'exam123',
+        studentCpId: 'CP001',
+        status: 'IN_PROGRESS',
+        save: mockSave,
+      });
+
+      await liveExamController.endStudentExam(req, res);
+
+      expect(mockSave).toHaveBeenCalled();
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('Exam ended for CP001') })
+      );
+    });
+
+    it('should deny unauthorized teacher trying to end student exam', async () => {
+      req.params = { id: 'exam123', studentId: 'CP999' };
+      req.user = { userId: 'teacher1', role: 'TEACHER' };
+
+      (Exam.findById as any).mockResolvedValue({ status: 'LIVE', classId: 'cls1', group: 'PCM' });
+      (sectionService.getAllowedStudentCpIds as any).mockResolvedValue(['CP111', 'CP222']);
+
+      await liveExamController.endStudentExam(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+    });
+  });
 });

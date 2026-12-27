@@ -6,11 +6,11 @@ interface LoadingSpinnerProps {
   fullPage?: boolean;
 }
 
-export function LoadingSpinner({ size = 22, className = '', fullPage = false }: LoadingSpinnerProps) {
+export function LoadingSpinner({ size = 24, className = '', fullPage = false }: LoadingSpinnerProps) {
   const spinner = (
     <Loader2
       size={size}
-      className={['animate-spin text-gray-400', className].join(' ')}
+      className={['animate-spin text-primary', className].join(' ')}
     />
   );
 

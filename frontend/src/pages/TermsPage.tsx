@@ -6,38 +6,39 @@ export function TermsPage() {
   const navigate = useNavigate();
 
   return (
-    <div className="min-h-screen bg-white" style={{ fontFamily: "'Gilroy', system-ui, sans-serif" }}>
+    <div className="min-h-dvh bg-surface text-on-surface">
       {/* Header */}
-      <header className="bg-white border-b border-gray-100 sticky top-0 z-10">
-        <div className="max-w-3xl mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <button 
+      <header className="bg-surface/95 backdrop-blur-md border-b border-outline-variant sticky top-0 z-10">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
               onClick={() => navigate(-1)}
-              className="p-2 -ml-2 rounded-full hover:bg-gray-100 transition-colors text-gray-600"
+              className="w-10 h-10 -ml-2 rounded-full hover:bg-surface-container flex items-center justify-center transition-colors text-on-surface-variant cursor-pointer"
             >
               <ArrowLeft size={20} />
             </button>
             <div className="flex items-center gap-2">
-              <img src="/images/merit_logo.png" alt="Merit" className="w-11 h-11 rounded-lg object-contain" />
-              <span className="font-bold text-gray-900 text-lg">Merit</span>
+              <img src="/images/merit_logo.png" alt="Merit" className="w-9 h-9 rounded-lg object-contain" />
+              <span className="font-bold text-on-surface text-base">Merit</span>
             </div>
           </div>
         </div>
       </header>
 
       {/* Content */}
-      <main className="max-w-3xl mx-auto px-6 py-12 md:py-16">
-        <motion.div 
+      <main className="max-w-3xl mx-auto px-4 sm:px-6 py-10 md:py-14">
+        <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4 }}
+          transition={{ duration: 0.3 }}
         >
-          <div className="mb-12">
-            <h1 className="text-4xl md:text-5xl font-black text-gray-900 tracking-tight mb-4">Terms of Service</h1>
-            <p className="text-gray-500 font-medium">Last updated: {new Date().toLocaleDateString()}</p>
+          <div className="mb-10">
+            <h1 className="text-3xl md:text-4xl font-bold text-on-surface tracking-tight mb-3">Terms of Service</h1>
+            <p className="text-on-surface-variant text-sm font-medium">Last updated: {new Date().toLocaleDateString()}</p>
           </div>
 
-          <div className="space-y-10 text-gray-700 leading-relaxed text-[16px]">
+          <div className="space-y-8 text-on-surface-variant leading-relaxed text-[15px]">
             <section>
               <h2 className="text-2xl font-bold text-gray-900 mb-4">1. Acceptance of Terms</h2>
               <p>
@@ -87,7 +88,7 @@ export function TermsPage() {
         </motion.div>
       </main>
       
-      <footer className="py-8 text-center text-sm text-gray-500 font-medium border-t border-gray-100 max-w-3xl mx-auto">
+      <footer className="py-8 px-4 text-center text-xs text-on-surface-variant border-t border-outline-variant max-w-3xl mx-auto">
         &copy; {new Date().getFullYear()} Merit by New Career Point. All rights reserved.
       </footer>
     </div>

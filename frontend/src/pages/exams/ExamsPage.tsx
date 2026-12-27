@@ -3,13 +3,14 @@ import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { api } from '../../lib/api';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { Pencil, ArrowLeft } from 'lucide-react';
+import { Pencil, ArrowLeft, Printer } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Icon } from '../../components/ui/Icon';
 import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
 import { EmptyExamsIllustration } from '../../components/ui/Illustrations';
+import { ExamPaperPrintModal, type PrintableExam } from '../../components/exams/ExamPaperPrintModal';
 
 type Exam = {
   _id: string;
@@ -103,6 +104,21 @@ export function ExamsPage() {
   // Filter states
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [printExam, setPrintExam] = useState<PrintableExam | null>(null);
+  const [loadingPaperId, setLoadingPaperId] = useState<string | null>(null);
+
+  const handleOpenPrintPaper = async (e: React.MouseEvent, examId: string) => {
+    e.stopPropagation();
+    setLoadingPaperId(examId);
+    try {
+      const res = await api.get(`/exams/${examId}`);
+      setPrintExam(res.data.exam);
+    } catch {
+      toast.error('Failed to load exam paper');
+    } finally {
+      setLoadingPaperId(null);
+    }
+  };
 
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -201,17 +217,19 @@ export function ExamsPage() {
           <div className="flex items-center gap-3">
             {classId && (
               <button
+                type="button"
                 onClick={() => navigate('/classes')}
-                className="w-9 h-9 rounded-xl bg-white border border-gray-100 flex items-center justify-center text-gray-400 hover:text-black hover:border-gray-200 transition-all shrink-0"
+                aria-label="Back to batches"
+                className="w-10 h-10 rounded-full bg-surface-container-lowest border border-outline-variant flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer shrink-0"
               >
                 <ArrowLeft size={18} />
               </button>
             )}
             <div>
-              <h1 className="text-page-title">
+              <h1 className="text-[22px] sm:text-[26px] font-bold tracking-tight text-on-surface leading-none">
                 {className ? `${className} (${group})` : (group ? `${group} Group` : 'Exams')}
               </h1>
-              <p className="text-secondary mt-1">
+              <p className="text-[13.5px] text-on-surface-variant mt-1.5">
                 {academicYear ? `Session: ${academicYear} · ` : ''}
                 {classId ? 'Manage sections, students, and exam schedules.' : 'All exams and question papers.'}
               </p>
@@ -227,18 +245,19 @@ export function ExamsPage() {
 
         {/* Tabs */}
         {classId && group && (
-          <div className="flex border-b" style={{ borderColor: 'var(--border)' }}>
+          <div className="inline-flex items-center gap-1 p-1 rounded-full bg-surface-container border border-outline-variant/60">
             {(['sections', 'exams'] as const).map(tab => (
               <button
                 key={tab}
+                type="button"
                 onClick={() => setActiveTab(tab)}
-                style={{ color: activeTab === tab ? 'var(--text)' : 'var(--text-muted)' }}
-                className="px-4 pb-3 pt-0.5 text-[13px] font-medium transition-colors relative capitalize hover:opacity-80"
+                className={`px-4 py-1.5 rounded-full text-[13px] font-semibold transition-all capitalize cursor-pointer ${
+                  activeTab === tab
+                    ? 'bg-primary text-on-primary shadow-xs'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
               >
                 {tab}
-                {activeTab === tab && (
-                  <div className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full" style={{ background: 'var(--text)' }} />
-                )}
               </button>
             ))}
           </div>
@@ -249,29 +268,29 @@ export function ExamsPage() {
           studentsLoading ? (
             <LoadingSpinner fullPage />
           ) : sections.length === 0 ? (
-            <div className="card py-16 text-center" style={{ background: 'var(--surface)', borderColor: 'var(--card-border)' }}>
-              <Icon name="group" size={36} style={{ color: 'var(--text-muted)', opacity: 0.4, margin: '0 auto 12px' }} />
-              <p style={{ color: 'var(--text-sub)' }} className="text-[14px] font-semibold">No students found</p>
-              <p style={{ color: 'var(--text-muted)' }} className="text-[12px] mt-1">No verified CET students registered in this group.</p>
+            <div className="card py-16 text-center">
+              <Icon name="group" size={36} className="text-on-surface-variant opacity-40 mx-auto mb-3" />
+              <p className="text-[14px] font-semibold text-on-surface">No students found</p>
+              <p className="text-[12.5px] text-on-surface-variant mt-1">No verified CET students registered in this group.</p>
             </div>
           ) : (
             <div className="space-y-5">
               {/* Class Config Card */}
-              <div className="card p-4 flex items-center justify-between" style={{ background: 'var(--surface)', borderColor: 'var(--card-border)' }}>
+              <div className="card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <p style={{ color: 'var(--text)' }} className="text-[14px] font-semibold">Class Capacity</p>
-                  <p style={{ color: 'var(--text-muted)' }} className="text-[13px] mt-0.5">
+                  <p className="text-[15px] font-bold text-on-surface">Class Capacity</p>
+                  <p className="text-[13px] text-on-surface-variant mt-0.5">
                     Physical seating capacity for automatic student partitioning.
                   </p>
                 </div>
-                <div className="flex items-center gap-2 ml-4 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   {isEditingStrength ? (
                     <>
                       <input
                         type="number"
                         value={tempStrength}
                         onChange={e => setTempStrength(parseInt(e.target.value) || 0)}
-                        className="form-input w-20 text-center"
+                        className="form-input w-24 text-center"
                         min={1}
                       />
                       <Button size="sm" variant="primary" onClick={() => { setIsEditingStrength(false); updateClassConfig(tempStrength); }}>
@@ -281,17 +300,17 @@ export function ExamsPage() {
                     </>
                   ) : (
                     <>
-                      <span style={{ background: 'var(--surface-sub)', color: 'var(--text)' }}
-                        className="font-mono text-[13px] px-2.5 py-1 rounded-lg font-semibold">
+                      <span className="font-mono text-[13px] px-3.5 py-1.5 rounded-full bg-surface-container text-on-surface font-semibold tabular-nums">
                         {classStrength} seats
                       </span>
                       {canCreate && (
                         <button
+                          type="button"
                           onClick={() => setIsEditingStrength(true)}
-                          style={{ color: 'var(--text-muted)' }}
-                          className="p-1.5 rounded-lg hover:bg-zinc-100 transition-colors"
+                          className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer"
+                          title="Edit seating capacity"
                         >
-                          <Pencil size={14} />
+                          <Pencil size={15} />
                         </button>
                       )}
                     </>
@@ -300,7 +319,7 @@ export function ExamsPage() {
               </div>
 
               {/* Section Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 stagger">
                 {sections.map(section => {
                   const coordinatorName = section.coordinatorCpId
                     ? staff.find(s => s.cpId === section.coordinatorCpId)?.name || section.coordinatorCpId
@@ -310,46 +329,45 @@ export function ExamsPage() {
                     <div
                       key={section.sectionName}
                       onClick={() => navigate(`/classes/${classId}/group/${group}/section/${section.sectionName}`)}
-                      className="card cursor-pointer transition-all group card-hover overflow-hidden"
-                      style={{ background: 'var(--surface)', borderColor: 'var(--card-border)' }}
+                      className="card card-hover cursor-pointer group overflow-hidden"
                     >
                       {/* Section Header */}
-                      <div
-                        className="px-4 py-3 border-b flex items-center justify-between transition-colors"
-                        style={{ background: 'var(--surface-sub)', borderColor: 'var(--border)' }}
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <div
-                            className="w-8 h-8 rounded-xl flex items-center justify-center font-bold text-sm"
-                            style={{ background: 'var(--accent-light)', color: 'var(--accent)' }}
-                          >
+                      <div className="px-5 py-4 border-b border-outline-variant/65 bg-surface-container-low/50 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-2xl bg-primary text-on-primary flex items-center justify-center font-extrabold text-[15px] shrink-0">
                             {section.sectionName}
                           </div>
-                          <div>
-                            <p style={{ color: 'var(--text)' }} className="text-[14px] font-semibold">Section {section.sectionName}</p>
-                            <p style={{ color: 'var(--text-muted)' }} className="text-[12px]">{section.students.length} students</p>
+                          <div className="min-w-0">
+                            <p className="text-[15px] font-bold text-on-surface leading-tight">
+                              Section {section.sectionName}
+                            </p>
+                            <p className="text-[12px] text-on-surface-variant mt-0.5 tabular-nums">
+                              {section.students.length} {section.students.length === 1 ? 'student' : 'students'}
+                            </p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
+                            type="button"
                             onClick={(e) => handleExportSection(e, section.sectionName)}
                             disabled={exportingSection === section.sectionName}
                             title="Export Section Students"
-                            className="w-7 h-7 rounded-full flex items-center justify-center transition-colors border"
-                            style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+                            className="w-8 h-8 rounded-full bg-surface-container-lowest border border-outline-variant flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer"
                           >
                             {exportingSection === section.sectionName ? (
-                              <div className="w-3 h-3 border-2 border-[var(--text-muted)] border-t-transparent rounded-full animate-spin" />
+                              <div className="w-3.5 h-3.5 border-2 border-on-surface-variant border-t-transparent rounded-full animate-spin" />
                             ) : (
-                              <Icon name="file_download" size={16} style={{ color: 'var(--text-muted)' }} />
+                              <Icon name="file_download" size={16} />
                             )}
                           </button>
-                          <Icon name="chevron_right" size={16} style={{ color: 'var(--text-muted)' }} className="group-hover:translate-x-0.5 transition-transform" />
+                          <div className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant group-hover:translate-x-0.5 group-hover:text-on-surface transition-all">
+                            <Icon name="chevron_right" size={18} />
+                          </div>
                         </div>
                       </div>
 
-                      <div className="p-4">
-                        <p style={{ color: 'var(--text-muted)' }} className="text-[11px] font-semibold uppercase tracking-wider mb-2">
+                      <div className="p-5">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant mb-2">
                           Invigilator / Coordinator
                         </p>
                         {canCreate ? (
@@ -365,11 +383,11 @@ export function ExamsPage() {
                             ))}
                           </select>
                         ) : (
-                          <div className="flex items-center gap-2 text-[14px] font-medium" style={{ color: 'var(--text)' }}>
+                          <div className="flex items-center gap-2 text-[14px] font-medium text-on-surface">
                             <Icon
                               name="verified_user"
-                              size={15}
-                              style={{ color: coordinatorName ? 'var(--success)' : 'var(--text-muted)' }}
+                              size={16}
+                              className={coordinatorName ? 'text-emerald-500' : 'text-on-surface-variant'}
                             />
                             {coordinatorName || 'Not Assigned'}
                           </div>
@@ -389,130 +407,148 @@ export function ExamsPage() {
             <EmptyExams canCreate={canCreate} onCreateClick={() => navigate(`/exams/create${classId && group ? `?classId=${classId}&group=${group}` : ''}`)} />
           ) : (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <div className="relative">
-                    <Icon name="search" size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                    <input
-                      type="text"
-                      placeholder="Search exams..."
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      className="pl-9 pr-4 py-2 border border-gray-200 rounded-lg text-[13px] w-64 focus:outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-shadow bg-white"
-                    />
-                  </div>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="relative w-full sm:w-72">
+                  <Icon name="search" size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="Search exams…"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full h-10 pl-10 pr-4 rounded-full bg-surface-container-lowest border border-outline-variant text-[13px] text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none focus:border-primary transition-all"
+                  />
                 </div>
-                <div className="flex items-center gap-2 p-1 bg-white border border-gray-100 rounded-lg shadow-sm">
+                <div className="inline-flex items-center gap-1 p-1 rounded-full bg-surface-container border border-outline-variant/60 overflow-x-auto no-scrollbar">
                   {['ALL', 'DRAFT', 'PUBLISHED', 'LIVE', 'COMPLETED'].map(status => (
                     <button
                       key={status}
+                      type="button"
                       onClick={() => setStatusFilter(status)}
-                      className={`px-3 py-1.5 rounded-md text-[12px] font-semibold transition-colors capitalize ${statusFilter === status ? 'bg-gray-100 text-gray-900' : 'text-gray-400 hover:text-gray-700 hover:bg-gray-50'}`}
+                      className={`px-3.5 py-1.5 rounded-full text-[12px] font-semibold transition-all capitalize whitespace-nowrap cursor-pointer ${
+                        statusFilter === status
+                          ? 'bg-primary text-on-primary shadow-xs'
+                          : 'text-on-surface-variant hover:text-on-surface'
+                      }`}
                     >
                       {status === 'ALL' ? 'All Exams' : status.toLowerCase()}
                     </button>
                   ))}
                 </div>
               </div>
-              <div className="card overflow-hidden stagger" style={{ background: 'var(--surface)', borderColor: 'var(--card-border)' }}>
+              <div className="table-shell stagger">
                 <div className="overflow-x-auto">
                   <table className="data-table">
                     <thead>
                       <tr>
                         <th>Exam</th>
-                      <th>Class · Group</th>
-                      <th>Subjects</th>
-                      <th>Scheduled</th>
-                      <th>Duration</th>
-                      <th>Status</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {exams
-                      .filter(exam => {
-                        const matchesSearch = exam.title.toLowerCase().includes(searchQuery.toLowerCase());
-                        const matchesStatus = statusFilter === 'ALL' || exam.status === statusFilter;
-                        return matchesSearch && matchesStatus;
-                      })
-                      .map(exam => {
-                      const st = STATUS_CONFIG[exam.status] || STATUS_CONFIG.DRAFT;
-                      const totalQ = (exam as any).totalQuestions ?? (exam.sections?.reduce((sum, s) => sum + (s.questions?.length || 0), 0) ?? 0);
-                      return (
-                        <tr
-                          key={exam._id}
-                          onClick={() => navigate(`/exams/${exam._id}`)}
-                          className="cursor-pointer"
-                        >
-                          <td>
-                            <div className="flex items-center gap-2.5">
-                              <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style={{ background: st.bg }}>
-                                <Icon name={st.icon} size={16} style={{ color: st.iconColor }} />
-                              </div>
-                              <div>
-                                <p style={{ color: 'var(--text)' }} className="font-semibold text-[13px]">{exam.title}</p>
-                                <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-secondary mt-0.5 opacity-85">
-                                  {totalQ > 0 && <span>{totalQ} questions</span>}
-                                  {totalQ > 0 && exam.createdByFields && <span>·</span>}
-                                  {exam.createdByFields && (
-                                    <span title={`CP ID: ${exam.createdByFields.cpId}`} className="font-normal text-gray-500">
-                                      Created by: {exam.createdByFields.name}
-                                    </span>
-                                  )}
+                        <th>Class · Group</th>
+                        <th>Subjects</th>
+                        <th>Scheduled</th>
+                        <th>Duration</th>
+                        <th>Status</th>
+                        <th className="text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {exams
+                        .filter(exam => {
+                          const matchesSearch = exam.title.toLowerCase().includes(searchQuery.toLowerCase());
+                          const matchesStatus = statusFilter === 'ALL' || exam.status === statusFilter;
+                          return matchesSearch && matchesStatus;
+                        })
+                        .map(exam => {
+                        const st = STATUS_CONFIG[exam.status] || STATUS_CONFIG.DRAFT;
+                        const totalQ = (exam as any).totalQuestions ?? (exam.sections?.reduce((sum, s) => sum + (s.questions?.length || 0), 0) ?? 0);
+                        return (
+                          <tr
+                            key={exam._id}
+                            onClick={() => navigate(`/exams/${exam._id}`)}
+                            className="cursor-pointer group"
+                          >
+                            <td>
+                              <div className="flex items-center gap-3">
+                                <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border border-outline-variant/50" style={{ background: st.bg }}>
+                                  <Icon name={st.icon} size={17} style={{ color: st.iconColor }} />
+                                </div>
+                                <div>
+                                  <p className="font-semibold text-[13.5px] text-on-surface">{exam.title}</p>
+                                  <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-on-surface-variant mt-0.5">
+                                    {totalQ > 0 && <span>{totalQ} questions</span>}
+                                    {totalQ > 0 && exam.createdByFields && <span>·</span>}
+                                    {exam.createdByFields && (
+                                      <span title={`CP ID: ${exam.createdByFields.cpId}`}>
+                                        By {exam.createdByFields.name}
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                          </td>
-                          <td>
-                            <span style={{ color: 'var(--text-sub)' }}>{exam.className}</span>
-                            {exam.group && <Badge variant="indigo" size="sm" className="ml-2">{exam.group}</Badge>}
-                          </td>
-                          <td>
-                            <SubjectDots sections={exam.sections} />
-                          </td>
-                          <td className="font-mono text-[12px]">
-                            {exam.scheduledAt ? (
-                              <span style={{ color: 'var(--text)' }}>{formatDate(exam.scheduledAt)}</span>
-                            ) : (
-                              <span style={{ color: 'var(--text-muted)', opacity: 0.5 }}>—</span>
-                            )}
-                          </td>
-                          <td style={{ color: 'var(--text-sub)' }}>{exam.duration} min</td>
-                          <td>
-                            {exam.status === 'LIVE' ? (
-                              <span
-                                className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-full"
-                                style={{ background: 'var(--danger-light)', color: 'var(--danger)' }}
-                              >
-                                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                                Live
-                              </span>
-                            ) : (
-                              <Badge variant={st.badge} size="sm">{st.label}</Badge>
-                            )}
-                          </td>
-                          <td>
-                            <div className="flex items-center gap-1.5">
-                              {exam.status === 'COMPLETED' && (
-                                <Button variant="outline" size="sm" onClick={e => { e.stopPropagation(); navigate(`/exams/${exam._id}/results`); }}>
-                                  <Icon name="leaderboard" size={14} />
-                                  Results
-                                </Button>
+                            </td>
+                            <td>
+                              <span className="text-on-surface font-medium">{exam.className}</span>
+                              {exam.group && <Badge variant="default" size="sm" className="ml-2">{exam.group}</Badge>}
+                            </td>
+                            <td>
+                              <SubjectDots sections={exam.sections} />
+                            </td>
+                            <td className="font-mono text-[12px]">
+                              {exam.scheduledAt ? (
+                                <span className="text-on-surface">{formatDate(exam.scheduledAt)}</span>
+                              ) : (
+                                <span className="text-on-surface-variant/50">—</span>
                               )}
-                              <Icon name="chevron_right" size={16} style={{ color: 'var(--text-muted)' }} />
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            </td>
+                            <td className="text-on-surface-variant tabular-nums">{exam.duration} min</td>
+                            <td>
+                              {exam.status === 'LIVE' ? (
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-error-container text-on-error-container">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+                                  Live
+                                </span>
+                              ) : (
+                                <Badge variant={st.badge} size="sm">{st.label}</Badge>
+                              )}
+                            </td>
+                            <td className="text-right">
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {totalQ > 0 && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    disabled={loadingPaperId === exam._id}
+                                    onClick={e => handleOpenPrintPaper(e, exam._id)}
+                                    title="Download exam paper with answers"
+                                  >
+                                    <Printer size={13} />
+                                    {loadingPaperId === exam._id ? 'Loading…' : 'Paper'}
+                                  </Button>
+                                )}
+                                {exam.status === 'COMPLETED' && (
+                                  <Button variant="outline" size="sm" onClick={e => { e.stopPropagation(); navigate(`/exams/${exam._id}/results`); }}>
+                                    <Icon name="leaderboard" size={14} />
+                                    Results
+                                  </Button>
+                                )}
+                                <Icon name="chevron_right" size={17} className="text-on-surface-variant group-hover:translate-x-0.5 transition-transform" />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
             </div>
           )
         )}
       </div>
+
+      <ExamPaperPrintModal
+        isOpen={Boolean(printExam)}
+        onClose={() => setPrintExam(null)}
+        exam={printExam}
+      />
     </DashboardLayout>
   );
 }

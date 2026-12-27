@@ -6,6 +6,8 @@ import { Enrollment } from '../models/Enrollment.model';
 import { AcademicClass } from '../models/AcademicClass.model';
 import { ClassTemplate } from '../models/ClassTemplate.model';
 import { ExamService } from '../services/exam.service';
+import { MHTCETMockResult } from '../models/MHTCETMockResult.model';
+import { mhtcetEngine } from '../services/mhtcetEngine.service';
 
 export class StudentController {
     
@@ -94,9 +96,11 @@ export class StudentController {
             });
 
             let academicDetails = null;
+            let academicClassIdStr: string | null = null;
             if (enrollment) {
                 const acClass: any = enrollment.academicClassId;
                 const template: any = acClass?.templateId;
+                academicClassIdStr = acClass?._id?.toString() || null;
                 
                 academicDetails = {
                     academicYear: enrollment.academicYear,
@@ -106,36 +110,94 @@ export class StudentController {
             }
 
             const sessions = await ExamSession.find({ studentCpId: student.admissionNumber });
-            
-            const examsList = [];
+            const submittedExamIds = sessions
+                .filter(s => s.status === 'SUBMITTED' || s.status === 'AUTO_SUBMITTED')
+                .map(s => s.examId.toString());
+            const submittedExamSet = new Set(submittedExamIds);
 
-            for (const session of sessions) {
-                if (session.status === 'SUBMITTED' || session.status === 'AUTO_SUBMITTED') {
-                    try {
-                        const result = await ExamService.calculateExamResult(session.examId.toString());
-                        const studentResult = result.roster.find(r => r.studentCpId === student.admissionNumber);
-                        
-                        if (studentResult) {
-                            examsList.push({
-                                examId: result.exam._id,
-                                title: result.exam.title,
-                                scheduledAt: result.exam.scheduledAt,
-                                maxMarks: result.exam.maxMarks,
-                                score: studentResult.totalScore,
-                                correct: studentResult.correctCount,
-                                wrong: studentResult.wrongCount,
-                                unattempted: studentResult.unattemptedCount,
-                                rank: studentResult.rank,
-                                percentile: studentResult.percentile,
-                                totalAttended: result.summary.totalAttended,
-                                subjectScores: studentResult.subjectScores
-                            });
-                        }
-                    } catch (e) {
-                        console.error(`Failed to calculate result for exam ${session.examId}`, e);
+            let classExamIds: string[] = [];
+            if (academicClassIdStr && student.cetBucket) {
+                const classExams = await Exam.find({
+                    classId: academicClassIdStr,
+                    group: student.cetBucket,
+                    status: 'COMPLETED',
+                }).select('_id');
+                classExamIds = classExams.map(e => e._id.toString());
+            }
+
+            const allExamIds = Array.from(new Set([...submittedExamIds, ...classExamIds]));
+            const examResults = await Promise.allSettled(
+                allExamIds.map(examId => ExamService.calculateExamResult(examId))
+            );
+
+            const examsList: any[] = [];
+            const classmatePerfMap = new Map<string, { sumPct: number; count: number }>();
+
+            for (const settled of examResults) {
+                if (settled.status !== 'fulfilled') {
+                    console.error('Failed to calculate exam result:', settled.reason);
+                    continue;
+                }
+                const result = settled.value;
+                const examIdStr = result.exam._id.toString();
+
+                // Aggregate class-wide average percentages across attended exams
+                if (result.exam.maxMarks > 0) {
+                    for (const r of result.roster) {
+                        if (!r.attended) continue;
+                        const pct = (r.totalScore / result.exam.maxMarks) * 100;
+                        const existing = classmatePerfMap.get(r.studentCpId) || { sumPct: 0, count: 0 };
+                        existing.sumPct += pct;
+                        existing.count += 1;
+                        classmatePerfMap.set(r.studentCpId, existing);
+                    }
+                }
+
+                if (submittedExamSet.has(examIdStr)) {
+                    const studentResult = result.roster.find(r => r.studentCpId === student.admissionNumber);
+                    if (studentResult) {
+                        examsList.push({
+                            examId: result.exam._id,
+                            title: result.exam.title,
+                            group: result.exam.group,
+                            scheduledAt: result.exam.scheduledAt,
+                            maxMarks: result.exam.maxMarks,
+                            score: studentResult.totalScore,
+                            correct: studentResult.correctCount,
+                            wrong: studentResult.wrongCount,
+                            unattempted: studentResult.unattemptedCount,
+                            rank: studentResult.rank,
+                            percentile: studentResult.percentile,
+                            totalAttended: result.summary.totalAttended,
+                            subjectScores: studentResult.subjectScores
+                        });
                     }
                 }
             }
+
+            // Compute student's overall percentile & rank within their class
+            let classPercentile: number | null = null;
+            let classRank: number | null = null;
+            let totalClassmates = 0;
+
+            const classmateAverages = Array.from(classmatePerfMap.entries())
+                .map(([cpId, v]) => ({ cpId, avgPct: v.sumPct / v.count }))
+                .sort((a, b) => b.avgPct - a.avgPct);
+
+            const myEntry = classmateAverages.find(c => c.cpId === student.admissionNumber);
+            if (myEntry && classmateAverages.length > 0) {
+                totalClassmates = classmateAverages.length;
+                const countEqualOrBelow = classmateAverages.filter(c => c.avgPct <= myEntry.avgPct).length;
+                classPercentile = Number(((countEqualOrBelow / totalClassmates) * 100).toFixed(2));
+                const rankIdx = classmateAverages.findIndex(c => c.avgPct === myEntry.avgPct);
+                classRank = rankIdx >= 0 ? rankIdx + 1 : totalClassmates;
+            }
+
+            const enrichedExams = await mhtcetEngine.enrichStudentProfileExams(
+                student.admissionNumber,
+                student.cetBucket || 'PCM',
+                examsList
+            );
 
             res.json({
                 profile: {
@@ -147,7 +209,12 @@ export class StudentController {
                     cetBucket: student.cetBucket,
                     ...academicDetails
                 },
-                exams: examsList.sort((a: any, b: any) => new Date(b.scheduledAt).getTime() - new Date(a.scheduledAt).getTime())
+                classStats: {
+                    classPercentile,
+                    classRank,
+                    totalClassmates,
+                },
+                exams: enrichedExams.sort((a: any, b: any) => new Date(b.scheduledAt).getTime() - new Date(a.scheduledAt).getTime())
             });
 
         } catch (error: any) {
@@ -350,6 +417,37 @@ export class StudentController {
 
             const percentage = maxMarks > 0 ? Number(((myScore / maxMarks) * 100).toFixed(2)) : 0;
 
+            // Fetch frozen MHT-CET State Prediction snapshot, or compute & store on demand
+            let statePrediction = await MHTCETMockResult.findOne({
+                examId: exam._id,
+                studentCpId,
+            }).sort({ attemptNumber: -1 }).lean();
+
+            if (!statePrediction) {
+                try {
+                    const formattedSubj: Record<string, { score: number; maxMarks: number }> = {};
+                    for (const [subj, sc] of Object.entries(subjectScores)) {
+                        formattedSubj[subj] = { score: sc.score, maxMarks: sc.maxMarks };
+                    }
+                    statePrediction = await mhtcetEngine.predictForMockSubmission({
+                        examId: exam._id.toString(),
+                        studentCpId,
+                        examGroup: exam.group as 'PCM' | 'PCB',
+                        totalScore: myScore,
+                        maxMarks,
+                        subjectScores: formattedSubj,
+                        institutePercentile: percentile,
+                        instituteRank: rank,
+                        instituteTotalAttended: totalAttended,
+                        examYear: exam.scheduledAt ? new Date(exam.scheduledAt).getFullYear() : 2026,
+                        attemptNumber: 1,
+                        persist: true,
+                    }) as any;
+                } catch (predErr) {
+                    console.error('State prediction fallback error:', predErr);
+                }
+            }
+
             res.json({
                 exam: {
                     _id: exam._id,
@@ -367,12 +465,13 @@ export class StudentController {
                     percentage,
                     rank,
                     totalAttended,
-                    percentile,
+                    percentile, // Institute Percentile
                     correctCount,
                     wrongCount,
                     unattemptedCount,
                     subjectScores
                 },
+                statePrediction,
                 questions: detailedQuestions
             });
         } catch (error: any) {

@@ -279,7 +279,7 @@ export const DirectoryQuestionPickerModal: React.FC<DirectoryQuestionPickerModal
 
   return createPortal(
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 overflow-hidden flex items-center justify-center p-3 sm:p-5">
+      <div className="fixed inset-0 z-[100] overflow-hidden flex items-center justify-center p-3 sm:p-5">
         {/* Backdrop */}
         <motion.div
           initial={{ opacity: 0 }}

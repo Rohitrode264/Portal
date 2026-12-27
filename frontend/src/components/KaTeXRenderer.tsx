@@ -38,8 +38,16 @@ export const KaTeXRenderer: React.FC<KaTeXRendererProps> = React.memo(({
         formula = match.slice(2, -2);
       }
 
+      const decoded = formula
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&amp;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'");
+
       try {
-        return katex.renderToString(formula.trim(), {
+        return katex.renderToString(decoded.trim(), {
           displayMode: isDisplay && !inline,
           throwOnError: false,
         });

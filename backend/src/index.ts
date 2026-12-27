@@ -13,6 +13,8 @@ import studentRoutes from './routes/student.routes';
 import liveExamRoutes from './routes/liveExam.routes';
 import uploadRoutes from './routes/upload.routes';
 import directoryRoutes from './routes/directory.routes';
+import mhtcetRoutes from './routes/mhtcet.routes';
+import { seedMHTCETReferenceData } from './services/mhtcetSeeder.service';
 
 dotenv.config();
 
@@ -34,6 +36,7 @@ app.use('/api/student', studentRoutes);
 app.use('/api/live-exams', liveExamRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/directory', directoryRoutes);
+app.use('/api/mhtcet', mhtcetRoutes);
 
 app.get('/health', (req, res) => {
     res.json({ status: 'OK', service: 'Portal API' });
@@ -44,6 +47,9 @@ import { autoEndExams } from './controllers/liveExam.controller';
 const PORT = process.env.PORT || 4000;
 
 connectDB().then(() => {
+    seedMHTCETReferenceData().catch((err) =>
+        console.error('MHT-CET reference seeder error:', err)
+    );
     app.listen(PORT, () => {
         console.log(`Portal Backend Server running on port ${PORT}`);
         

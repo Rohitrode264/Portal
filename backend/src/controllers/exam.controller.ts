@@ -10,6 +10,7 @@ import { Student } from '../models/Student.model';
 import { Enrollment } from '../models/Enrollment.model';
 import { Session } from '../models/Session.model';
 import { deleteFromS3 } from './upload.controller';
+import { mhtcetEngine } from '../services/mhtcetEngine.service';
 
 export class ExamController {
     
@@ -686,7 +687,8 @@ export class ExamController {
         try {
             const id = req.params.id as string;
             const result = await ExamService.calculateExamResult(id);
-            res.json(result);
+            const enrichedRoster = await mhtcetEngine.enrichExamResultsRoster(result);
+            res.json({ ...result, roster: enrichedRoster });
         } catch (error: any) {
             if (error.message === 'Exam not found') {
                 res.status(404).json({ error: 'Exam not found' });

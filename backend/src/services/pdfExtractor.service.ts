@@ -1,6 +1,29 @@
+import fs from 'fs';
+import path from 'path';
 import { PDFDocument } from 'pdf-lib';
 import { QuestionBank } from '../models/QuestionBank.model';
 import { BankQuestion } from '../models/BankQuestion.model';
+import { mcqAgenticWorkflow } from './mcqAgenticWorkflow.service';
+
+/**
+ * Deletes the temporary cached PDF from uploads/question_banks once extraction
+ * succeeds or is cancelled (kept only while queued, processing, or failed for Retry).
+ */
+export function cleanupCachedPdf(directoryId: string, savedPath?: string): void {
+  const uploadsDir = path.join(process.cwd(), 'uploads', 'question_banks');
+  const candidates = Array.from(
+    new Set([savedPath, path.join(uploadsDir, `${directoryId}.pdf`)].filter(Boolean) as string[])
+  );
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch (err) {
+      console.warn(`[PdfExtractor] Failed to remove cached PDF ${filePath}:`, err);
+    }
+  }
+}
 
 interface ExtractedQuestionRaw {
   questionNumber: number;
@@ -489,14 +512,28 @@ EXTRACTION RULES:
         $set: {
           totalQuestions: docsToInsert.length,
           status: 'ready',
+          qaStatus: docsToInsert.length > 0 ? 'AUDITING' : 'COMPLETED',
+          ...(docsToInsert.length > 0
+            ? { qaProgress: 'Starting automated Agentic QA verification...' }
+            : {}),
         },
         $unset: {
           progress: 1,
           errorMessage: 1,
+          pdfPath: 1,
         },
       });
 
-      console.log(`[PdfExtractor] Extraction complete for Directory ${directoryId}: ${docsToInsert.length} questions saved as ready.`);
+      cleanupCachedPdf(directoryId, qBank.pdfPath);
+
+      console.log(`[PdfExtractor] Extraction complete for Directory ${directoryId}: ${docsToInsert.length} questions saved as ready (cached PDF removed).`);
+
+      // Stage 2 Workflow: Automatically run Agentic QA & Symbol/Answer verification
+      if (docsToInsert.length > 0) {
+        mcqAgenticWorkflow.auditQuestionBank(directoryId, 'issues_only').catch((qaErr) => {
+          console.error(`[PdfExtractor] Post-extraction QA audit error for ${directoryId}:`, qaErr);
+        });
+      }
     } catch (err: any) {
       if (err?.message === 'EXTRACTION_CANCELLED' || signal.aborted) {
         console.log(`[PdfExtractor] Extraction cancelled for Directory ${directoryId}. Cleaning up partial questions.`);
@@ -509,8 +546,10 @@ EXTRACTION RULES:
           },
           $unset: {
             progress: 1,
+            pdfPath: 1,
           },
         });
+        cleanupCachedPdf(directoryId);
         return;
       }
 

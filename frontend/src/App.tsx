@@ -9,10 +9,12 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { TeachersPage } from './pages/admin/TeachersPage';
 import { AssistantsPage } from './pages/admin/AssistantsPage';
+import { AdminOtpPage } from './pages/admin/AdminOtpPage';
 import { ClassesPage } from './pages/classes/ClassesPage';
 import { ExamsPage } from './pages/exams/ExamsPage';
 import { SectionStudentsPage } from './pages/classes/SectionStudentsPage';
 import { ExamDetail } from './pages/exams/ExamDetail';
+import { DirectoryQuestionPickerPage } from './pages/exams/DirectoryQuestionPickerPage';
 import { CreateExam } from './pages/exams/CreateExam';
 import { StudentSearchPage } from './pages/students/StudentSearchPage';
 import { StudentProfilePage } from './pages/students/StudentProfilePage';
@@ -66,16 +68,16 @@ function App() {
         <Toaster
           position="top-right"
           toastOptions={{
-            duration: 3000,
+            duration: 3200,
             style: {
-              background: '#ffffff',
-              color: '#111111',
-              border: '1px solid #f3f4f6',
-              borderRadius: '10px',
-              boxShadow: '0 4px 12px rgb(0 0 0 / 0.08)',
+              background: 'var(--md-sys-color-surface-container-high)',
+              color: 'var(--md-sys-color-on-surface)',
+              border: '1px solid var(--md-sys-color-outline-variant)',
+              borderRadius: '14px',
+              boxShadow: '0 8px 24px rgb(0 0 0 / 0.16)',
               fontSize: '13px',
               fontWeight: '500',
-              padding: '10px 14px',
+              padding: '11px 15px',
               maxWidth: '360px',
             },
             success: {
@@ -102,6 +104,12 @@ function App() {
           <Route path="/admin/assistants" element={
             <ProtectedRoute allowedRoles={['ADMIN']}>
               <AssistantsPage />
+            </ProtectedRoute>
+          } />
+
+          <Route path="/admin/otps" element={
+            <ProtectedRoute allowedRoles={['ADMIN']}>
+              <AdminOtpPage />
             </ProtectedRoute>
           } />
 
@@ -150,6 +158,12 @@ function App() {
           <Route path="/exams/:id" element={
             <ProtectedRoute allowedRoles={['ADMIN', 'TEACHER', 'ASSISTANT', 'STUDENT']}>
               <ExamDetail />
+            </ProtectedRoute>
+          } />
+
+          <Route path="/exams/:id/directory" element={
+            <ProtectedRoute allowedRoles={['ADMIN', 'TEACHER', 'ASSISTANT']}>
+              <DirectoryQuestionPickerPage />
             </ProtectedRoute>
           } />
 

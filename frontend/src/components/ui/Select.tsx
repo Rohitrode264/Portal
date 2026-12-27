@@ -14,7 +14,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
     return (
       <div className="w-full flex flex-col gap-1.5">
         {label && (
-          <label htmlFor={selectId} className="text-[13px] font-medium text-zinc-600 select-none">
+          <label htmlFor={selectId} className="text-[13px] font-medium text-on-surface-variant px-0.5 select-none">
             {label}
           </label>
         )}
@@ -23,15 +23,15 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
           id={selectId}
           className={[
             'form-select',
-            error ? 'border-red-400 focus:border-red-500' : '',
+            error ? 'error' : '',
             className,
           ].join(' ')}
           {...props}
         >
           {children}
         </select>
-        {error && <p className="text-[12px] text-red-500 font-medium">{error}</p>}
-        {!error && hint && <p className="text-[12px] text-zinc-400">{hint}</p>}
+        {error && <p className="text-xs text-error font-medium px-0.5">{error}</p>}
+        {!error && hint && <p className="text-xs text-on-surface-variant/80 px-0.5">{hint}</p>}
       </div>
     );
   }

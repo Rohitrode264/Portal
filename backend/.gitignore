@@ -2,6 +2,9 @@
 dist/
 build/
 
+# Temporary uploaded PDFs
+uploads/
+
 # Dependencies
 node_modules/
 

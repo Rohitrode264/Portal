@@ -37,6 +37,7 @@ export function LiveMonitor() {
   const [exam, setExam] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [studentIdInput, setStudentIdInput] = useState('');
+  const [rosterSearch, setRosterSearch] = useState('');
 
   useEffect(() => {
     fetchData();
@@ -124,6 +125,17 @@ export function LiveMonitor() {
     }
   };
 
+  const handleEndStudentExam = async (studentCpId: string, studentName: string) => {
+    if (!window.confirm(`Are you sure you want to end the exam for ${studentName} (${studentCpId})? Their current answers will be submitted immediately.`)) return;
+    try {
+      const res = await api.post(`/live-exams/${id}/end-student/${studentCpId}`);
+      toast.success(res.data.message || `Exam ended for ${studentCpId}`);
+      fetchData();
+    } catch (error: any) {
+      toast.error(error.response?.data?.error || 'Failed to end student exam');
+    }
+  };
+
   if (loading || !exam) {
     return <DashboardLayout><LoadingSpinner fullPage /></DashboardLayout>;
   }
@@ -160,17 +172,17 @@ export function LiveMonitor() {
         </div>
 
         {/* Stats */}
-        <div className="grid grid-cols-5 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
           {[
-            { label: 'Total',     value: roster.length, color: 'text-gray-900' },
-            { label: 'Present',   value: presentCount,  color: 'text-emerald-600' },
-            { label: 'Answering', value: inProgress,    color: 'text-blue-600' },
-            { label: 'Submitted', value: submitted,     color: 'text-emerald-600' },
-            { label: 'Auto-out',  value: autoSubmitted, color: 'text-red-600' },
+            { label: 'Total',     value: roster.length, color: 'text-on-surface' },
+            { label: 'Present',   value: presentCount,  color: 'text-emerald-600 dark:text-emerald-300' },
+            { label: 'Answering', value: inProgress,    color: 'text-on-surface' },
+            { label: 'Submitted', value: submitted,     color: 'text-emerald-600 dark:text-emerald-300' },
+            { label: 'Auto-out',  value: autoSubmitted, color: 'text-error' },
           ].map(s => (
-            <div key={s.label} className="bg-white border border-gray-100 rounded-xl p-3 text-center shadow-sm">
-              <p className={['text-[20px] font-bold leading-none', s.color].join(' ')}>{s.value}</p>
-              <p className="text-[10px] text-gray-400 mt-1 uppercase tracking-wide font-medium">{s.label}</p>
+            <div key={s.label} className="card p-3.5 text-center">
+              <p className={['text-[22px] font-extrabold leading-none tabular-nums', s.color].join(' ')}>{s.value}</p>
+              <p className="text-[10.5px] text-on-surface-variant mt-1.5 uppercase tracking-wider font-bold">{s.label}</p>
             </div>
           ))}
         </div>
@@ -181,10 +193,10 @@ export function LiveMonitor() {
           <div className="lg:col-span-1 space-y-3">
 
             {/* Manual attendance */}
-            <div className="bg-white border border-gray-100 rounded-xl p-4 shadow-sm">
+            <div className="card p-4">
               <div className="flex items-center gap-1.5 mb-3">
-                <Users size={14} className="text-gray-400" />
-                <p className="text-[13px] font-semibold text-gray-900">Mark Attendance</p>
+                <Users size={14} className="text-on-surface-variant" />
+                <p className="text-[13px] font-semibold text-on-surface">Mark Attendance</p>
               </div>
               <form onSubmit={handleMarkPresent} className="flex gap-2">
                 <input
@@ -192,11 +204,11 @@ export function LiveMonitor() {
                   value={studentIdInput}
                   onChange={e => setStudentIdInput(e.target.value)}
                   placeholder="CP ID or scan…"
-                  className="flex-1 h-9 bg-gray-50 border border-gray-200 rounded-lg px-3 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+                  className="form-input !min-h-[38px] !rounded-full flex-1 text-sm font-mono"
                 />
                 <Button type="submit" size="sm" variant="primary">Allow</Button>
               </form>
-              <p className="text-[11px] text-gray-400 mt-2.5 leading-relaxed">
+              <p className="text-[11.5px] text-on-surface-variant mt-2.5 leading-relaxed">
                 Verify physically, then scan/enter to allow paper release.
               </p>
             </div>
@@ -204,8 +216,9 @@ export function LiveMonitor() {
             {/* Approve all online */}
             {waitingApproval.length > 0 && (
               <button
+                type="button"
                 onClick={handleApproveAllOnline}
-                className="w-full bg-white border border-emerald-200 text-emerald-700 p-3.5 rounded-xl text-[13px] font-semibold hover:bg-emerald-50 transition-colors flex items-center justify-between"
+                className="w-full card p-3.5 text-[13px] font-semibold text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-tertiary-container/40 transition-colors flex items-center justify-between cursor-pointer"
               >
                 <span>Approve all waiting</span>
                 <Badge variant="green" size="sm">{waitingApproval.length} online</Badge>
@@ -215,11 +228,12 @@ export function LiveMonitor() {
             {/* Release papers */}
             {waitingRelease.length > 0 && (
               <button
+                type="button"
                 onClick={handleReleaseAllPresent}
-                className="w-full bg-blue-600 text-white p-3.5 rounded-xl text-[13px] font-semibold hover:bg-blue-700 transition-colors flex items-center justify-between"
+                className="w-full bg-primary text-on-primary p-3.5 rounded-2xl text-[13px] font-semibold hover:brightness-110 transition-all flex items-center justify-between cursor-pointer shadow-xs"
               >
                 <span>Launch papers</span>
-                <Badge variant="blue" size="sm">{waitingRelease.length} ready</Badge>
+                <Badge variant="default" size="sm">{waitingRelease.length} ready</Badge>
               </button>
             )}
 
@@ -227,11 +241,12 @@ export function LiveMonitor() {
             {exam?.status === 'LIVE' && (
               <div className="pt-1">
                 <button
+                  type="button"
                   onClick={handleEndExam}
-                  className="w-full bg-white border border-red-200 text-red-600 p-3.5 rounded-xl text-[13px] font-semibold hover:bg-red-50 transition-colors flex items-center justify-between"
+                  className="w-full card p-3.5 border-error/30 text-error text-[13px] font-semibold hover:bg-error-container/50 transition-colors flex items-center justify-between cursor-pointer"
                 >
                   <span>End exam for all</span>
-                  <AlertTriangle size={14} className="text-red-400" />
+                  <AlertTriangle size={14} className="text-error" />
                 </button>
               </div>
             )}
@@ -239,28 +254,44 @@ export function LiveMonitor() {
 
           {/* Roster */}
           <div className="lg:col-span-2">
-            <div className="bg-white border border-gray-100 rounded-xl overflow-hidden shadow-sm">
-              <div className="px-4 py-3 border-b border-gray-50 flex items-center justify-between">
-                <p className="text-[12px] font-semibold text-gray-400 uppercase tracking-wider">Roster</p>
-                <p className="text-[12px] text-gray-400">{roster.length} students</p>
+            <div className="table-shell">
+              <div className="px-4 py-3.5 border-b border-outline-variant/75 bg-surface-container-low/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2">
+                  <p className="text-[11.5px] font-bold text-on-surface-variant uppercase tracking-wider">Roster</p>
+                  <span className="text-[11px] font-semibold text-on-surface-variant bg-surface-container px-2.5 py-0.5 rounded-full tabular-nums">
+                    {roster.length} students
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={rosterSearch}
+                  onChange={e => setRosterSearch(e.target.value)}
+                  placeholder="Filter by name or CP ID…"
+                  className="h-9 w-full sm:w-64 bg-surface-container-lowest border border-outline-variant rounded-full px-3.5 text-xs font-mono text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none focus:border-primary transition-all"
+                />
               </div>
               <div className="overflow-x-auto">
                 {roster.length === 0 ? (
                   <div className="px-4 py-12 text-center">
-                    <p className="text-[14px] text-gray-400">No students found for this class.</p>
+                    <p className="text-[14px] text-on-surface-variant">No students found for this class.</p>
                   </div>
                 ) : (
-                  <table className="w-full text-left border-collapse">
+                  <table className="data-table">
                     <thead>
-                      <tr className="bg-gray-50/50 border-b border-gray-100">
-                        <th className="px-4 py-3 text-[11px] font-bold text-gray-400 uppercase tracking-wider">Student</th>
-                        <th className="px-4 py-3 text-[11px] font-bold text-gray-400 uppercase tracking-wider">Status</th>
-                        <th className="px-4 py-3 text-[11px] font-bold text-gray-400 uppercase tracking-wider text-center">Violation Credits</th>
-                        <th className="px-4 py-3 text-[11px] font-bold text-gray-400 uppercase tracking-wider text-right">Action</th>
+                      <tr>
+                        <th>Student</th>
+                        <th>Status</th>
+                        <th className="text-center">Violation Credits</th>
+                        <th className="text-right">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-50">
+                    <tbody>
                       {[...roster]
+                        .filter(s => {
+                          if (!rosterSearch.trim()) return true;
+                          const term = rosterSearch.trim().toLowerCase();
+                          return s.studentCpId.toLowerCase().includes(term) || s.name.toLowerCase().includes(term);
+                        })
                         .sort((a, b) => {
                           const getWeight = (s: typeof a) => {
                             if (s.status === 'ABSENT' && isOnline(s.heartbeatLastSeen)) return 4;
@@ -340,31 +371,39 @@ export function LiveMonitor() {
                                   onClick={() => handleMarkPresentDirect(s.studentCpId)}
                                   disabled={!online}
                                   className={[
-                                    'h-7 px-3 rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-50',
+                                    'h-8 px-3.5 rounded-full text-[12px] font-semibold transition-all disabled:opacity-45',
                                     online
-                                      ? 'bg-gray-900 text-white hover:bg-black cursor-pointer'
-                                      : 'bg-gray-100 text-gray-400 cursor-not-allowed',
+                                      ? 'bg-primary text-on-primary hover:brightness-110 cursor-pointer'
+                                      : 'bg-surface-container text-on-surface-variant cursor-not-allowed',
                                   ].join(' ')}
                                 >
                                   {online ? 'Allow' : 'Offline'}
                                 </button>
+                              ) : s.status === 'IN_PROGRESS' ? (
+                                <button
+                                  onClick={() => handleEndStudentExam(s.studentCpId, s.name)}
+                                  className="h-8 px-3.5 rounded-full text-[12px] font-semibold transition-colors bg-error-container text-on-error-container hover:brightness-95 cursor-pointer"
+                                  title="End this student's exam immediately"
+                                >
+                                  End Exam
+                                </button>
                               ) : (s.status === 'SUBMITTED' || s.status === 'AUTO_SUBMITTED') ? (
                                 <div className="flex items-center justify-end gap-2">
                                   {s.hasGrievance && (
-                                    <span title="Student reported accidental submission" className="flex items-center gap-1 text-[10px] font-bold text-red-500 bg-red-50 px-2 py-1 rounded-md animate-pulse">
+                                    <span title="Student reported accidental submission" className="flex items-center gap-1 text-[10px] font-bold text-error bg-error-container px-2.5 py-1 rounded-full animate-pulse">
                                       <AlertTriangle size={12} />
                                       Help
                                     </span>
                                   )}
                                   <button
                                     onClick={() => handleResumeExam(s.studentCpId)}
-                                    className="h-7 px-3 rounded-lg text-[12px] font-semibold transition-colors bg-blue-50 text-blue-600 hover:bg-blue-100 cursor-pointer border border-blue-200"
+                                    className="h-8 px-3.5 rounded-full text-[12px] font-semibold transition-colors bg-primary-container text-on-primary-container hover:brightness-95 cursor-pointer"
                                   >
                                     Resume
                                   </button>
                                 </div>
                               ) : (
-                                <span className="text-[11px] text-gray-400 font-medium">No Action</span>
+                                <span className="text-[11px] text-on-surface-variant font-medium">No Action</span>
                               )}
                             </td>
                           </tr>

@@ -11,6 +11,7 @@ router.post('/attendance', requireRole(['TEACHER', 'ADMIN', 'ASSISTANT']), (req,
 router.get('/:id/status', requireRole(['TEACHER', 'ADMIN', 'ASSISTANT']), (req, res) => liveExamController.getLiveStatus(req, res));
 router.post('/:id/release-all', requireRole(['TEACHER', 'ADMIN', 'ASSISTANT']), (req, res) => liveExamController.releaseAllPresent(req, res));
 router.post('/:id/resume/:studentId', requireRole(['TEACHER', 'ADMIN', 'ASSISTANT']), (req, res) => liveExamController.resumeExam(req, res));
+router.post('/:id/end-student/:studentId', requireRole(['TEACHER', 'ADMIN', 'ASSISTANT']), (req, res) => liveExamController.endStudentExam(req, res));
 router.post('/:id/end-exam', requireRole(['ADMIN']), (req, res) => liveExamController.endExam(req, res));
 
 // --- Student Routes ---

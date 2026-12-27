@@ -9,17 +9,17 @@ interface PageHeaderProps {
 
 export function PageHeader({ title, description, action, className = '' }: PageHeaderProps) {
   return (
-    <div className={['flex items-start justify-between gap-4', className].join(' ')}>
+    <div className={['flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5 sm:gap-4', className].join(' ')}>
       <div className="min-w-0">
-        <h1 className="text-[22px] font-bold text-gray-900 tracking-tight leading-none">
+        <h1 className="text-xl sm:text-2xl font-bold text-on-surface tracking-tight leading-tight">
           {title}
         </h1>
         {description && (
-          <p className="text-[13px] text-gray-500 mt-1.5 leading-snug">{description}</p>
+          <p className="text-xs sm:text-sm text-on-surface-variant mt-1 leading-relaxed">{description}</p>
         )}
       </div>
       {action && (
-        <div className="shrink-0 flex items-center gap-2">
+        <div className="shrink-0 flex items-center gap-2 flex-wrap">
           {action}
         </div>
       )}

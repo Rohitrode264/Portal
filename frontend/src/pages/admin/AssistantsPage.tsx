@@ -140,7 +140,7 @@ export function AssistantsPage() {
         </div>
 
         {/* Table */}
-        <div className="card overflow-hidden" style={{ background: 'var(--surface)', borderColor: 'var(--card-border)' }}>
+        <div className="table-shell">
           {loading ? (
             <LoadingSpinner fullPage />
           ) : filtered.length === 0 ? (
@@ -210,10 +210,10 @@ export function AssistantsPage() {
                           title={a.isActive ? 'Deactivate' : 'Activate'}
                           style={{ color: 'var(--text-muted)' }}
                           className={[
-                            'p-1.5 rounded-lg transition-colors',
+                            'p-2 rounded-full transition-colors cursor-pointer',
                             a.isActive
-                              ? 'hover:bg-red-50 hover:!text-red-500'
-                              : 'hover:bg-emerald-50 hover:!text-emerald-600',
+                              ? 'hover:bg-error-container/70 hover:!text-error'
+                              : 'hover:bg-tertiary-container/70 hover:!text-emerald-600 dark:hover:!text-emerald-300',
                             isToggling ? 'opacity-40 pointer-events-none' : '',
                           ].join(' ')}
                         >

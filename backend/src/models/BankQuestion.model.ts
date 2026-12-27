@@ -1,5 +1,17 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
 
+export type BankQuestionQaStatus = 'UNCHECKED' | 'PASSED' | 'NEEDS_REVIEW' | 'FAILED';
+export type BankQuestionAnswerSource = 'PDF_KEY' | 'AI_SOLVED' | 'TEACHER_EDITED' | 'UNSET';
+export type QaIssueSeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface IQaIssue {
+  code: string;
+  severity: QaIssueSeverity;
+  field: 'questionText' | 'options' | 'correctOptionIndex' | 'explanation' | 'chapter' | 'diagram' | 'general';
+  message: string;
+  autoFixed?: boolean;
+}
+
 export interface IBankQuestion extends Document {
   directoryId: Types.ObjectId;
   questionNumber: number;
@@ -13,6 +25,13 @@ export interface IBankQuestion extends Document {
   explanation: string;
   hasDiagram: boolean;
   diagramUrl?: string;
+  qaStatus?: BankQuestionQaStatus;
+  qaScore?: number;
+  qaIssues?: IQaIssue[];
+  answerSource?: BankQuestionAnswerSource;
+  aiSuggestedOptionIndex?: number | null;
+  aiVerificationNote?: string;
+  qaCheckedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -77,6 +96,47 @@ const BankQuestionSchema = new Schema<IBankQuestion>(
     diagramUrl: {
       type: String,
       trim: true,
+    },
+    qaStatus: {
+      type: String,
+      enum: ['UNCHECKED', 'PASSED', 'NEEDS_REVIEW', 'FAILED'],
+      default: 'UNCHECKED',
+      index: true,
+    },
+    qaScore: {
+      type: Number,
+      default: 100,
+    },
+    qaIssues: {
+      type: [
+        {
+          code: { type: String, required: true },
+          severity: { type: String, enum: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'], required: true },
+          field: { type: String, required: true },
+          message: { type: String, required: true },
+          autoFixed: { type: Boolean, default: false },
+        },
+      ],
+      default: [],
+      _id: false,
+    },
+    answerSource: {
+      type: String,
+      enum: ['PDF_KEY', 'AI_SOLVED', 'TEACHER_EDITED', 'UNSET'],
+      default: 'UNSET',
+    },
+    aiSuggestedOptionIndex: {
+      type: Number,
+      default: null,
+      min: -1,
+      max: 3,
+    },
+    aiVerificationNote: {
+      type: String,
+      default: '',
+    },
+    qaCheckedAt: {
+      type: Date,
     },
   },
   { timestamps: true, collection: 'portal_bank_questions' }

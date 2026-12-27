@@ -1,0 +1,118 @@
+{
+  "extractedAt": "2026-12-05T00:00:00.000Z",
+  "sources": [
+    {
+      "code": "CET_CELL_METHODOLOGY_2026",
+      "name": "MHT-CET 2026 Official Result Processing & Normalization Methodology",
+      "sourceType": "OFFICIAL_CET_CELL",
+      "sourceUrl": "https://cetcell.mahacet.org/wp-content/uploads/2023/12/MHT-CET-2026-Result-Processing-Methodology.pdf",
+      "examYear": 2026,
+      "examGroup": "BOTH",
+      "verificationStatus": "VERIFIED_OFFICIAL",
+      "confidenceLevel": "HIGH",
+      "description": "Official CET Cell normalization formula: Percentile = 100 * (candidates in same session with raw score <= candidate raw score) / (total appeared in that session), calculated to 7 decimal places separately for each subject and total. Subject percentiles are never averaged to obtain total percentile."
+    },
+    {
+      "code": "CET_CELL_BROCHURE_2026",
+      "name": "MHT-CET 2026 Information Brochure (Updated 10.02.2026)",
+      "sourceType": "OFFICIAL_CET_CELL",
+      "sourceUrl": "https://cetcell.mahacet.org/wp-content/uploads/2023/12/MHT-CET-2026-Information-Brochure-Updated-on-10.02.2026.pdf",
+      "examYear": 2026,
+      "examGroup": "BOTH",
+      "verificationStatus": "VERIFIED_OFFICIAL",
+      "confidenceLevel": "HIGH",
+      "description": "Official scheme of examination (PCM: 50 Physics 1m + 50 Chemistry 1m + 50 Maths 2m = 200 marks; PCB: 50 Physics 1m + 50 Chemistry 1m + 100 Biology 1m = 200 marks; 180 mins; no negative marking) and two-attempt policy (best total percentile considered for AY 2026-27 admission; subject percentiles not combined across attempts)."
+    },
+    {
+      "code": "CET_CELL_PRESS_2026_ATTEMPT_1",
+      "name": "MHT-CET 2026 PCM Group 1st Attempt Result Notification",
+      "sourceType": "OFFICIAL_CET_CELL",
+      "sourceUrl": "https://cetcell.mahacet.org/wp-content/uploads/2026/06/Press-Note-MHT-CET-PCM-Group-1st-Attempt_-2026.pdf",
+      "examYear": 2026,
+      "examGroup": "PCM",
+      "verificationStatus": "VERIFIED_OFFICIAL",
+      "confidenceLevel": "HIGH",
+      "description": "Official PCM Attempt 1 (11-20 April 2026, 16 sessions): 479,332 registered, 454,069 appeared (94.73%), 26 candidates scored 100.0000000 percentile."
+    },
+    {
+      "code": "CET_CELL_PRESS_2026_ATTEMPT_2",
+      "name": "MHT-CET 2026 PCM Group 2nd Attempt Result Notification",
+      "sourceType": "OFFICIAL_CET_CELL",
+      "sourceUrl": "https://cetcell.mahacet.org/wp-content/uploads/2026/06/Press-Note-MHT-CET-PCM-Group-2nd-Attempt_2026.pdf",
+      "examYear": 2026,
+      "examGroup": "PCM",
+      "verificationStatus": "VERIFIED_OFFICIAL",
+      "confidenceLevel": "HIGH",
+      "description": "Official PCM Attempt 2 (12-20 May 2026, 11 sessions): 321,918 registered, 285,121 appeared (88.57%), 12 candidates scored 100.0000000 percentile."
+    },
+    {
+      "code": "FE2026_CAP_FINAL_MERIT_PCM",
+      "name": "FE2026 Final Maharashtra State PCM Merit List (CAP)",
+      "sourceType": "OFFICIAL_CAP_MERIT",
+      "sourceUrl": "https://cappublicdocs2026.blob.core.windows.net/meritlists/final/FE2026_PCMMH_MeritList_Final.pdf",
+      "examYear": 2026,
+      "examGroup": "PCM",
+      "verificationStatus": "VERIFIED_OFFICIAL",
+      "confidenceLevel": "HIGH",
+      "description": "Official Maharashtra State CAP Final Merit List for AY 2026-27 engineering admissions. Filtered to MHT-CET-PCM candidates only (excluding Diploma/other routes) with all PII stripped."
+    },
+    {
+      "code": "FE2025_CAP_FINAL_MERIT_PCM",
+      "name": "FE2025 Final Maharashtra State PCM Merit List (CAP)",
+      "sourceType": "OFFICIAL_CAP_MERIT",
+      "sourceUrl": "https://fe2025.mahacet.org/MeritListFiles/Final/FE2025_PCMMH_MeritList_Final.pdf",
+      "examYear": 2025,
+      "examGroup": "PCM",
+      "verificationStatus": "VERIFIED_OFFICIAL",
+      "confidenceLevel": "HIGH",
+      "description": "Official Maharashtra State CAP Final Merit List for AY 2025-26 engineering admissions. Filtered to MHT-CET-PCM candidates only with all PII stripped."
+    }
+  ],
+  "yearRules": [
+    {
+      "examYear": 2026,
+      "examGroup": "PCM",
+      "version": "2026.1-official",
+      "sourceUrl": "https://cetcell.mahacet.org/wp-content/uploads/2023/12/MHT-CET-2026-Information-Brochure-Updated-on-10.02.2026.pdf",
+      "rules": {
+        "attemptsAllowed": 2,
+        "bestAttemptRule": "BEST_TOTAL_PERCENTILE",
+        "subjectPercentilesIndependent": false,
+        "totalMarks": 200,
+        "durationMinutes": 180,
+        "negativeMarking": false,
+        "notes": "Attempt 1: 16 sessions (454,069 appeared); Attempt 2: 11 sessions (285,121 appeared). Best of two total percentiles used for admission; subject percentiles cannot be combined across attempts."
+      }
+    },
+    {
+      "examYear": 2026,
+      "examGroup": "PCB",
+      "version": "2026.1-official",
+      "sourceUrl": "https://cetcell.mahacet.org/wp-content/uploads/2023/12/MHT-CET-2026-Information-Brochure-Updated-on-10.02.2026.pdf",
+      "rules": {
+        "attemptsAllowed": 2,
+        "bestAttemptRule": "BEST_TOTAL_PERCENTILE",
+        "subjectPercentilesIndependent": false,
+        "totalMarks": 200,
+        "durationMinutes": 180,
+        "negativeMarking": false,
+        "notes": "Two attempts offered in MHT-CET 2026 PCB; best total percentile is used for admission without mixing subject percentiles across attempts."
+      }
+    },
+    {
+      "examYear": 2025,
+      "examGroup": "PCM",
+      "version": "2025.1-official",
+      "sourceUrl": "https://fe2025.mahacet.org/MeritListFiles/Final/FE2025_PCMMH_MeritList_Final.pdf",
+      "rules": {
+        "attemptsAllowed": 1,
+        "bestAttemptRule": "SINGLE_ATTEMPT",
+        "subjectPercentilesIndependent": false,
+        "totalMarks": 200,
+        "durationMinutes": 180,
+        "negativeMarking": false,
+        "notes": "Single-attempt MHT-CET 2025 PCM examination pattern."
+      }
+    }
+  ]
+}

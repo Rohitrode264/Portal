@@ -7,6 +7,7 @@ import { Enrollment } from "../models/Enrollment.model";
 import { Session } from "../models/Session.model";
 import { ClassConfig } from "../models/ClassConfig.model";
 import { sectionService } from "../services/section.service";
+import { mhtcetEngine } from "../services/mhtcetEngine.service";
 
 export class LiveExamController {
   // --- TEACHER ACTIONS ---
@@ -346,9 +347,25 @@ export class LiveExamController {
         studentCpId: userCpId,
       });
 
+      if (!session) {
+        res.status(400).json({ error: "No active exam session" });
+        return;
+      }
+
+      if (session.status === "SUBMITTED" || session.status === "AUTO_SUBMITTED") {
+        res.json({
+          ok: false,
+          ended: true,
+          status: session.status,
+          message: session.status === "AUTO_SUBMITTED"
+            ? "Your exam has been concluded by the administrator."
+            : "Your exam has been submitted."
+        });
+        return;
+      }
+
       if (
-        !session ||
-        (session.status !== "IN_PROGRESS" && session.status !== "ABSENT")
+        session.status !== "IN_PROGRESS" && session.status !== "ABSENT"
       ) {
         res.status(400).json({ error: "No active exam session" });
         return;
@@ -441,6 +458,7 @@ export class LiveExamController {
           { userId: userCpId },
           { isExamLocked: false, lockedExamId: null },
         );
+        mhtcetEngine.syncPredictionsForExam(id as string, [userCpId]).catch(() => {});
         res.json({
           autoSubmitted: true,
           message: "Exam auto-submitted due to maximum tab switches (5).",
@@ -485,6 +503,7 @@ export class LiveExamController {
         { userId: userCpId },
         { isExamLocked: false, lockedExamId: null },
       );
+      mhtcetEngine.syncPredictionsForExam(id as string, [userCpId]).catch(() => {});
 
       res.json({ message: "Exam submitted successfully" });
     } catch (error) {
@@ -606,6 +625,7 @@ export class LiveExamController {
 
       // Mark exam as COMPLETED
       await Exam.findByIdAndUpdate(id, { status: "COMPLETED" });
+      mhtcetEngine.syncPredictionsForExam(id as string).catch(() => {});
 
       res.json({
         message: "Exam ended successfully",
@@ -614,6 +634,63 @@ export class LiveExamController {
     } catch (error) {
       console.error("endExam error:", error);
       res.status(500).json({ error: "Failed to end exam" });
+    }
+  }
+
+  // --- ADMIN/COORDINATOR: End Exam for a Particular Student ---
+  async endStudentExam(req: Request, res: Response): Promise<void> {
+    try {
+      const examId = req.params.id;
+      const studentCpId = req.params.studentId as string;
+      const userCpId = (req as any).user.userId;
+      const userRole = (req as any).user.role;
+
+      const examObj = await Exam.findById(examId);
+      if (!examObj) {
+        res.status(404).json({ error: "Exam not found" });
+        return;
+      }
+
+      const allowedStudentCpIds = await sectionService.getAllowedStudentCpIds(
+        examObj.classId,
+        examObj.group as 'PCM' | 'PCB',
+        userRole,
+        userCpId
+      );
+      if (allowedStudentCpIds !== null && !allowedStudentCpIds.includes(studentCpId)) {
+        res.status(403).json({ error: "Forbidden: You are not authorized to end the exam for this student." });
+        return;
+      }
+
+      const session = await ExamSession.findOne({ examId, studentCpId });
+      if (!session) {
+        res.status(404).json({ error: "Exam session not found for this student" });
+        return;
+      }
+
+      if (session.status === "SUBMITTED" || session.status === "AUTO_SUBMITTED") {
+        res.status(400).json({ error: "Student has already submitted this exam." });
+        return;
+      }
+
+      session.status = "AUTO_SUBMITTED";
+      session.submittedAt = new Date();
+      await session.save();
+
+      // Release exam lock for this student so they can use the portal again
+      await Session.updateMany(
+        { userId: studentCpId },
+        { isExamLocked: false, lockedExamId: null }
+      );
+      mhtcetEngine.syncPredictionsForExam(examId as string, [studentCpId]).catch(() => {});
+
+      res.json({
+        message: `Exam ended for ${studentCpId}. Their answers have been submitted.`,
+        session,
+      });
+    } catch (error: any) {
+      console.error("endStudentExam error:", error);
+      res.status(500).json({ error: "Failed to end exam for student" });
     }
   }
 }
@@ -659,6 +736,7 @@ export const autoEndExams = async () => {
 
         // Mark exam as COMPLETED
         await Exam.findByIdAndUpdate(exam._id, { status: "COMPLETED" });
+        mhtcetEngine.syncPredictionsForExam(exam._id.toString()).catch(() => {});
       }
     }
   } catch (error) {

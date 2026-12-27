@@ -5,7 +5,15 @@ import path from 'path';
 import { QuestionBank, QuestionBankCluster, QuestionBankSubject } from '../models/QuestionBank.model';
 import { BankQuestion } from '../models/BankQuestion.model';
 import { Exam, SubjectType } from '../models/Exam.model';
-import { pdfExtractorService } from '../services/pdfExtractor.service';
+import { cleanupCachedPdf, pdfExtractorService } from '../services/pdfExtractor.service';
+import {
+  parseQuestionIndexInput,
+  pdfDiagramExtractorService,
+  stripExtractedTableFromQuestionText,
+} from '../services/pdfDiagramExtractor.service';
+import { extractionQueueService } from '../services/extractionQueue.service';
+import { mcqAgenticWorkflow, QaAuditMode } from '../services/mcqAgenticWorkflow.service';
+import { classifySubcategory } from '../services/subjectTaxonomy';
 
 export class DirectoryController {
   /**
@@ -19,9 +27,89 @@ export class DirectoryController {
     return cleanFileName || 'MHT-CET Question Bank';
   }
 
+  private parseClusters(rawClusters: unknown, subject: string): QuestionBankCluster[] {
+    let clusters: QuestionBankCluster[] = [];
+    if (Array.isArray(rawClusters)) {
+      clusters = rawClusters as QuestionBankCluster[];
+    } else if (typeof rawClusters === 'string') {
+      try {
+        const parsed = JSON.parse(rawClusters);
+        clusters = Array.isArray(parsed) ? parsed : [rawClusters as QuestionBankCluster];
+      } catch {
+        clusters = rawClusters.split(',').map((c) => c.trim()) as QuestionBankCluster[];
+      }
+    }
+
+    if (!clusters.length) {
+      clusters = ['PCM'];
+    }
+
+    // MHT-CET syllabus for Physics and Chemistry is identical for both PCM and PCB groups.
+    if (subject === 'Physics' || subject === 'Chemistry') {
+      if (!clusters.includes('PCM')) clusters.push('PCM');
+      if (!clusters.includes('PCB')) clusters.push('PCB');
+    }
+
+    return clusters;
+  }
+
+  private async createAndQueueBank(
+    file: Express.Multer.File,
+    opts: {
+      name?: string;
+      className: string;
+      clusters: QuestionBankCluster[];
+      subject: string;
+      subcategory?: string;
+    }
+  ) {
+    const originalFileName = file.originalname || 'document.pdf';
+    const directoryName =
+      opts.name && opts.name.trim()
+        ? opts.name.trim()
+        : this.generateDefaultName(originalFileName, opts.className, opts.subject);
+
+    const resolvedSubcategory =
+      opts.subcategory && typeof opts.subcategory === 'string' && opts.subcategory.trim() && opts.subcategory !== 'AUTO'
+        ? opts.subcategory.trim()
+        : classifySubcategory(opts.subject, `${directoryName} ${originalFileName}`);
+
+    const questionBank = new QuestionBank({
+      name: directoryName,
+      originalFileName,
+      className: opts.className,
+      clusters: opts.clusters,
+      subject: opts.subject as QuestionBankSubject,
+      subcategory: resolvedSubcategory,
+      totalQuestions: 0,
+      status: 'queued',
+      progress: 'Queued for AI extraction...',
+    });
+
+    await questionBank.save();
+
+    // Persist PDF file to disk so queued runs & retries never depend solely on RAM
+    try {
+      const uploadsDir = path.join(process.cwd(), 'uploads', 'question_banks');
+      if (!fs.existsSync(uploadsDir)) {
+        fs.mkdirSync(uploadsDir, { recursive: true });
+      }
+      const savedPdfPath = path.join(uploadsDir, `${questionBank._id}.pdf`);
+      fs.writeFileSync(savedPdfPath, file.buffer);
+      questionBank.pdfPath = savedPdfPath;
+      await questionBank.save();
+    } catch (saveErr) {
+      console.warn('[DirectoryController] Failed to cache PDF on disk:', saveErr);
+    }
+
+    await extractionQueueService.enqueue(questionBank._id.toString(), file.buffer);
+
+    return questionBank;
+  }
+
   /**
    * POST /api/directory/upload
-   * Handles PDF upload, creates QuestionBank record, triggers async extraction.
+   * Handles single PDF upload, creates QuestionBank record, enqueues sequential AI extraction.
    */
   public async uploadQuestionBank(req: Request, res: Response): Promise<void> {
     try {
@@ -30,86 +118,90 @@ export class DirectoryController {
         return;
       }
 
-      const { name, className, subject } = req.body;
-      let rawClusters = req.body.clusters;
-
+      const { name, className, subject, subcategory } = req.body;
       if (!className) {
         res.status(400).json({ error: 'Class is required (e.g., Class 11, Class 12)' });
         return;
       }
-
       if (!subject) {
         res.status(400).json({ error: 'Subject is required' });
         return;
       }
 
-      // Parse clusters (can be array, JSON string, or single string)
-      let clusters: QuestionBankCluster[] = [];
-      if (Array.isArray(rawClusters)) {
-        clusters = rawClusters as QuestionBankCluster[];
-      } else if (typeof rawClusters === 'string') {
-        try {
-          const parsed = JSON.parse(rawClusters);
-          clusters = Array.isArray(parsed) ? parsed : [rawClusters as QuestionBankCluster];
-        } catch {
-          clusters = rawClusters.split(',').map(c => c.trim()) as QuestionBankCluster[];
-        }
-      }
-
-      if (!clusters.length) {
-        clusters = ['PCM'];
-      }
-
-      // MHT-CET syllabus for Physics and Chemistry is identical for both PCM and PCB groups.
-      // Automatically assign both clusters so questions are universally available for both exams.
-      if (subject === 'Physics' || subject === 'Chemistry') {
-        if (!clusters.includes('PCM')) clusters.push('PCM');
-        if (!clusters.includes('PCB')) clusters.push('PCB');
-      }
-
-      const originalFileName = req.file.originalname || 'document.pdf';
-      const directoryName = (name && name.trim()) ? name.trim() : this.generateDefaultName(originalFileName, className, subject);
-
-      // Create QuestionBank record
-      const questionBank = new QuestionBank({
-        name: directoryName,
-        originalFileName,
+      const clusters = this.parseClusters(req.body.clusters, subject);
+      const questionBank = await this.createAndQueueBank(req.file, {
+        name,
         className,
         clusters,
-        subject: subject as QuestionBankSubject,
-        totalQuestions: 0,
-        status: 'processing',
-        progress: 'Preparing PDF chunks for AI extraction...',
-      });
-
-      await questionBank.save();
-
-      // Persist PDF file to disk so retries can re-run without re-uploading
-      try {
-        const uploadsDir = path.join(process.cwd(), 'uploads', 'question_banks');
-        if (!fs.existsSync(uploadsDir)) {
-          fs.mkdirSync(uploadsDir, { recursive: true });
-        }
-        const savedPdfPath = path.join(uploadsDir, `${questionBank._id}.pdf`);
-        fs.writeFileSync(savedPdfPath, req.file.buffer);
-        questionBank.pdfPath = savedPdfPath;
-        await questionBank.save();
-      } catch (saveErr) {
-        console.warn('[DirectoryController] Failed to cache PDF on disk:', saveErr);
-      }
-
-      // Trigger asynchronous PDF extraction
-      pdfExtractorService.extractQuestionsAsync(questionBank._id.toString(), req.file.buffer).catch(err => {
-        console.error(`[DirectoryController] Async extraction error for bank ${questionBank._id}:`, err);
+        subject,
+        subcategory,
       });
 
       res.status(201).json({
-        message: 'Question Bank upload received. PDF extraction is processing in the background.',
+        message: 'Question Bank queued. AI will process it sequentially.',
         directory: questionBank,
       });
     } catch (error: any) {
       console.error('[DirectoryController] Upload error:', error);
       res.status(500).json({ error: error.message || 'Failed to upload Question Bank' });
+    }
+  }
+
+  /**
+   * POST /api/directory/upload-batch
+   * Handles multiple PDF uploads at once and queues them for 1-by-1 sequential AI extraction.
+   */
+  public async uploadQuestionBanksBatch(req: Request, res: Response): Promise<void> {
+    try {
+      const files = (req.files as Express.Multer.File[]) || [];
+      if (!files.length) {
+        res.status(400).json({ error: 'Please upload at least one PDF file' });
+        return;
+      }
+
+      const { className, subject, subcategory } = req.body;
+      if (!className) {
+        res.status(400).json({ error: 'Class is required (e.g., Class 11, Class 12)' });
+        return;
+      }
+      if (!subject) {
+        res.status(400).json({ error: 'Subject is required' });
+        return;
+      }
+
+      let customNames: string[] = [];
+      if (typeof req.body.names === 'string') {
+        try {
+          const parsed = JSON.parse(req.body.names);
+          if (Array.isArray(parsed)) customNames = parsed;
+        } catch {
+          // ignore malformed names array
+        }
+      } else if (Array.isArray(req.body.names)) {
+        customNames = req.body.names;
+      }
+
+      const clusters = this.parseClusters(req.body.clusters, subject);
+      const createdBanks = [];
+
+      for (let i = 0; i < files.length; i++) {
+        const bank = await this.createAndQueueBank(files[i], {
+          name: customNames[i],
+          className,
+          clusters,
+          subject,
+          subcategory,
+        });
+        createdBanks.push(bank);
+      }
+
+      res.status(201).json({
+        message: `${createdBanks.length} Question Bank${createdBanks.length === 1 ? '' : 's'} queued! AI will process them one by one.`,
+        directories: createdBanks,
+      });
+    } catch (error: any) {
+      console.error('[DirectoryController] Batch upload error:', error);
+      res.status(500).json({ error: error.message || 'Failed to upload Question Banks' });
     }
   }
 
@@ -179,9 +271,39 @@ export class DirectoryController {
         }
       );
 
-      const directories = await QuestionBank.find(filter).sort({ createdAt: -1 });
+      const directories = await QuestionBank.find(filter).sort({ createdAt: -1 }).lean();
+      const dirIds = directories.map((d) => d._id);
+      const diagramCountsAgg =
+        dirIds.length > 0
+          ? await BankQuestion.aggregate([
+              {
+                $match: {
+                  directoryId: { $in: dirIds },
+                  $or: [
+                    { hasDiagram: true },
+                    { diagramUrl: { $exists: true, $nin: [null, ''] } },
+                  ],
+                },
+              },
+              {
+                $group: {
+                  _id: '$directoryId',
+                  diagramCount: { $sum: 1 },
+                },
+              },
+            ])
+          : [];
+      const diagramCountMap = new Map<string, number>(
+        diagramCountsAgg.map((row) => [row._id.toString(), row.diagramCount])
+      );
 
-      res.json({ directories });
+      const enriched = directories.map((d) => ({
+        ...d,
+        diagramCount: diagramCountMap.get(d._id.toString()) || 0,
+        subcategory: d.subcategory || classifySubcategory(d.subject, `${d.name} ${d.originalFileName}`),
+      }));
+
+      res.json({ directories: enriched });
     } catch (error: any) {
       console.error('[DirectoryController] List error:', error);
       res.status(500).json({ error: 'Failed to fetch Question Banks' });
@@ -216,7 +338,7 @@ export class DirectoryController {
   public async updateDirectory(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      const { name, className, clusters, subject } = req.body;
+      const { name, className, clusters, subject, subcategory } = req.body;
 
       const updateData: any = {};
       if (name && typeof name === 'string' && name.trim()) {
@@ -225,6 +347,9 @@ export class DirectoryController {
       if (className) updateData.className = className;
       if (clusters && Array.isArray(clusters)) updateData.clusters = clusters;
       if (subject) updateData.subject = subject;
+      if (subcategory !== undefined && typeof subcategory === 'string') {
+        updateData.subcategory = subcategory.trim();
+      }
 
       // Ensure Physics and Chemistry keep both PCM and PCB clusters
       const existingBank = await QuestionBank.findById(id);
@@ -240,7 +365,7 @@ export class DirectoryController {
         updateData.clusters = effClusters;
       }
 
-      const updated = await QuestionBank.findByIdAndUpdate(id, updateData, { new: true });
+      const updated = await QuestionBank.findByIdAndUpdate(id, updateData, { returnDocument: 'after' });
 
       if (!updated) {
         res.status(404).json({ error: 'Question Bank not found' });
@@ -355,20 +480,17 @@ export class DirectoryController {
         return;
       }
 
-      // Reset status and clear old error
-      qBank.status = 'processing';
-      qBank.progress = 'Restarting AI extraction...';
+      // Reset status and enqueue sequentially
+      qBank.status = 'queued';
+      qBank.progress = 'Queued for AI extraction...';
       qBank.errorMessage = undefined;
       qBank.totalQuestions = 0;
       await qBank.save();
 
-      // Trigger asynchronous PDF extraction
-      pdfExtractorService.extractQuestionsAsync(dirId, pdfBuffer).catch(err => {
-        console.error(`[DirectoryController] Async retry extraction error for bank ${dirId}:`, err);
-      });
+      await extractionQueueService.enqueue(dirId, pdfBuffer);
 
       res.json({
-        message: 'Extraction restarted. AI is re-processing the document.',
+        message: 'Extraction queued. AI will re-process the document in order.',
         directory: qBank,
       });
     } catch (error: any) {
@@ -392,22 +514,30 @@ export class DirectoryController {
         return;
       }
 
-      if (qBank.status !== 'processing') {
+      if (qBank.status !== 'processing' && qBank.status !== 'queued') {
         res.status(400).json({ error: `Cannot cancel: Question Bank is currently in "${qBank.status}" status.` });
         return;
       }
 
-      // Signal background service to abort immediately
-      pdfExtractorService.cancelExtraction(dirId);
+      if (qBank.status === 'queued') {
+        extractionQueueService.remove(dirId);
+      } else {
+        // Signal background service to abort immediately
+        pdfExtractorService.cancelExtraction(dirId);
+      }
 
       // Clean up any partial questions saved for this directory
       await BankQuestion.deleteMany({ directoryId: dirId });
+
+      // Clean up temporary cached PDF from disk since extraction was cancelled
+      cleanupCachedPdf(dirId, qBank.pdfPath);
 
       // Update QuestionBank record
       qBank.status = 'cancelled';
       qBank.errorMessage = 'Extraction was cancelled by user.';
       qBank.totalQuestions = 0;
       qBank.progress = undefined;
+      qBank.pdfPath = undefined;
       await qBank.save();
 
       res.json({
@@ -495,10 +625,29 @@ export class DirectoryController {
         chapter,
         hasDiagram,
         diagramUrl,
+        removeExtractedTable,
       } = req.body;
 
       const updateData: any = {};
       if (questionText !== undefined) updateData.questionText = questionText;
+      if (removeExtractedTable) {
+        const existingQ = await BankQuestion.findById(questionId).select('questionText options');
+        if (!existingQ) {
+          res.status(404).json({ error: 'Question not found' });
+          return;
+        }
+        updateData.questionText = stripExtractedTableFromQuestionText(existingQ.questionText);
+        if (Array.isArray(existingQ.options)) {
+          const labels = ['Table A', 'Table B', 'Table C', 'Table D'];
+          updateData.options = existingQ.options.map((opt, idx) => {
+            if (opt && opt.includes('merit-table-wrap')) {
+              const stripped = stripExtractedTableFromQuestionText(opt);
+              return stripped || labels[idx] || `Option ${idx + 1}`;
+            }
+            return opt;
+          });
+        }
+      }
       if (options !== undefined && Array.isArray(options)) {
         if (options.length !== 4) {
           res.status(400).json({ error: 'Exactly 4 options are required' });
@@ -513,23 +662,305 @@ export class DirectoryController {
           return;
         }
         updateData.correctOptionIndex = idx;
+        updateData.answerSource = idx >= 0 ? 'TEACHER_EDITED' : 'UNSET';
+        updateData.aiSuggestedOptionIndex = null;
       }
       if (explanation !== undefined) updateData.explanation = explanation;
       if (chapter !== undefined) updateData.chapter = chapter.trim();
       if (hasDiagram !== undefined) updateData.hasDiagram = Boolean(hasDiagram);
       if (diagramUrl !== undefined) updateData.diagramUrl = diagramUrl;
 
-      const updatedQuestion = await BankQuestion.findByIdAndUpdate(questionId, updateData, { new: true });
+      const updatedQuestion = await BankQuestion.findByIdAndUpdate(questionId, updateData, { returnDocument: 'after' });
 
       if (!updatedQuestion) {
         res.status(404).json({ error: 'Question not found' });
         return;
       }
 
-      res.json({ question: updatedQuestion });
+      const audited = await mcqAgenticWorkflow.auditAndUpdateQuestion(updatedQuestion);
+
+      res.json({ question: audited });
     } catch (error: any) {
       console.error('[DirectoryController] Update question error:', error);
       res.status(500).json({ error: 'Failed to update question' });
+    }
+  }
+
+  /**
+   * POST /api/directory/:id/deduplicate
+   * Auto-merges exact duplicate questions whose marked answers agree (or where only one copy is answered)
+   * and flags conflicting duplicates for manual review.
+   */
+  public async deduplicateBank(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const dirId = Array.isArray(id) ? id[0] : id;
+
+      const qBank = await QuestionBank.findById(dirId);
+      if (!qBank) {
+        res.status(404).json({ error: 'Question Bank not found' });
+        return;
+      }
+      if (qBank.status !== 'ready') {
+        res.status(400).json({ error: 'Deduplication can only run when Question Bank extraction is ready.' });
+        return;
+      }
+      if (mcqAgenticWorkflow.isAuditRunning(dirId) || qBank.qaStatus === 'AUDITING') {
+        res.status(409).json({ error: 'Please wait for the active QA audit to finish before deduplicating.' });
+        return;
+      }
+
+      const result = await mcqAgenticWorkflow.resolveDuplicateQuestions(dirId);
+      res.json(result);
+    } catch (error: any) {
+      console.error('[DirectoryController] Deduplicate error:', error);
+      res.status(500).json({ error: error.message || 'Failed to merge duplicate questions' });
+    }
+  }
+
+  /**
+   * POST /api/directory/:id/qa-audit
+   * Runs the Agentic QA workflow (deterministic KaTeX/symbol check + AI answer verification/repair)
+   */
+  public async runQaAudit(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const dirId = Array.isArray(id) ? id[0] : id;
+      const mode: QaAuditMode = req.body?.mode === 'verify_all' ? 'verify_all' : 'issues_only';
+
+      const qBank = await QuestionBank.findById(dirId);
+      if (!qBank) {
+        res.status(404).json({ error: 'Question Bank not found' });
+        return;
+      }
+      if (qBank.status !== 'ready') {
+        res.status(400).json({ error: 'QA audit can only run when Question Bank extraction is ready.' });
+        return;
+      }
+      if (mcqAgenticWorkflow.isAuditRunning(dirId) || qBank.qaStatus === 'AUDITING') {
+        res.json({ message: 'Agentic QA audit is already running.', directory: qBank });
+        return;
+      }
+
+      qBank.qaStatus = 'AUDITING';
+      qBank.qaProgress =
+        mode === 'verify_all'
+          ? 'Launching full Agentic QA & Answer Verification across all questions...'
+          : 'Launching Agentic QA Audit on flagged symbols & missing answers...';
+      await qBank.save();
+
+      mcqAgenticWorkflow.auditQuestionBank(dirId, mode).catch((err) => {
+        console.error(`[DirectoryController] QA Audit error for ${dirId}:`, err);
+      });
+
+      res.json({
+        message: 'Agentic QA verification started.',
+        directory: qBank,
+      });
+    } catch (error: any) {
+      console.error('[DirectoryController] Run QA audit error:', error);
+      res.status(500).json({ error: 'Failed to start Agentic QA audit' });
+    }
+  }
+
+  /**
+   * POST /api/directory/questions/:questionId/apply-ai-fix
+   * Accepts an AI-suggested answer option for a question.
+   */
+  public async applyAiFix(req: Request, res: Response): Promise<void> {
+    try {
+      const { questionId } = req.params;
+      const q = await BankQuestion.findById(questionId);
+      if (!q) {
+        res.status(404).json({ error: 'Question not found' });
+        return;
+      }
+      if (
+        q.aiSuggestedOptionIndex === null ||
+        q.aiSuggestedOptionIndex === undefined ||
+        q.aiSuggestedOptionIndex < 0 ||
+        q.aiSuggestedOptionIndex > 3
+      ) {
+        res.status(400).json({ error: 'No AI answer suggestion is pending for this question.' });
+        return;
+      }
+
+      q.correctOptionIndex = q.aiSuggestedOptionIndex;
+      q.answerSource = 'TEACHER_EDITED';
+      q.aiSuggestedOptionIndex = null;
+      const audited = await mcqAgenticWorkflow.auditAndUpdateQuestion(q);
+
+      res.json({
+        message: 'Applied AI-suggested answer key and re-verified question.',
+        question: audited,
+      });
+    } catch (error: any) {
+      console.error('[DirectoryController] Apply AI fix error:', error);
+      res.status(500).json({ error: 'Failed to apply AI suggestion' });
+    }
+  }
+
+  /**
+   * POST /api/directory/:id/sync-diagrams
+   * Accepts a freshly re-uploaded PDF buffer (never reads from disk cache),
+   * extracts embedded diagrams, matches them to BankQuestions via Gemini + text similarity,
+   * uploads unmodified images to S3, and updates diagramUrl in MongoDB.
+   */
+  public async syncDiagramsFromPdf(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const dirId = Array.isArray(id) ? id[0] : id;
+
+      if (!req.file || !req.file.buffer) {
+        res.status(400).json({ error: 'Please upload the PDF file to extract diagrams from.' });
+        return;
+      }
+
+      const qBank = await QuestionBank.findById(dirId);
+      if (!qBank) {
+        res.status(404).json({ error: 'Question Bank not found' });
+        return;
+      }
+
+      if (qBank.status !== 'ready') {
+        res.status(400).json({ error: 'Question Bank must finish extracting questions before syncing diagrams.' });
+        return;
+      }
+
+      if (pdfDiagramExtractorService.isSyncRunning(dirId) || qBank.diagramSyncStatus === 'PROCESSING') {
+        res.status(409).json({ error: 'A diagram sync is already running for this Question Bank.' });
+        return;
+      }
+
+      const mode = req.body?.mode === 'overwrite' ? 'overwrite' : 'missing_only';
+      const minConfidence = req.body?.minConfidence === 'HIGH' ? 'HIGH' : 'MEDIUM';
+      const allowUnflagged =
+        req.body?.allowUnflagged === undefined
+          ? true
+          : req.body.allowUnflagged === true || req.body.allowUnflagged === 'true';
+      const includeTables =
+        req.body?.includeTables === undefined
+          ? true
+          : req.body.includeTables === true || req.body.includeTables === 'true';
+
+      const rawQuestionNumbers =
+        typeof req.body?.questionNumbers === 'string' ? req.body.questionNumbers.trim() : '';
+      const targetQuestionNumbers = parseQuestionIndexInput(rawQuestionNumbers);
+      if (rawQuestionNumbers && targetQuestionNumbers.length === 0) {
+        res.status(400).json({
+          error: 'Invalid question number filter. Example: 166 or 12, 18, 25-30',
+        });
+        return;
+      }
+
+      qBank.diagramSyncStatus = 'PROCESSING';
+      qBank.diagramSyncProgress =
+        targetQuestionNumbers.length > 0
+          ? `Preparing PDF to extract diagrams & tables for ${targetQuestionNumbers.length} target question(s)…`
+          : 'Preparing uploaded PDF for diagram & table extraction…';
+      await qBank.save();
+
+      pdfDiagramExtractorService
+        .syncDiagramsAsync(dirId, req.file.buffer, {
+          mode,
+          minConfidence,
+          allowUnflagged,
+          includeTables,
+          targetQuestionNumbers: targetQuestionNumbers.length > 0 ? targetQuestionNumbers : undefined,
+        })
+        .catch((err) => {
+          console.error(`[DirectoryController] syncDiagrams error for ${dirId}:`, err);
+        });
+
+      res.status(202).json({
+        message: 'Diagram extraction & matching started from your uploaded PDF.',
+        directory: qBank,
+      });
+    } catch (error: any) {
+      console.error('[DirectoryController] syncDiagramsFromPdf error:', error);
+      res.status(500).json({ error: error.message || 'Failed to start diagram sync' });
+    }
+  }
+
+  /**
+   * POST /api/directory/:id/sync-diagrams/cancel
+   */
+  public async cancelDiagramSync(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const dirId = Array.isArray(id) ? id[0] : id;
+
+      const cancelled = pdfDiagramExtractorService.cancelSync(dirId);
+      const qBank = await QuestionBank.findByIdAndUpdate(
+        dirId,
+        {
+          $set: {
+            diagramSyncStatus: 'CANCELLED',
+            diagramSyncProgress: cancelled
+              ? 'Diagram sync cancelled by user.'
+              : 'No active diagram sync found — reset to cancelled.',
+          },
+        },
+        { returnDocument: 'after' }
+      );
+
+      if (!qBank) {
+        res.status(404).json({ error: 'Question Bank not found' });
+        return;
+      }
+
+      res.json({
+        message: 'Diagram sync cancelled.',
+        directory: qBank,
+      });
+    } catch (error: any) {
+      console.error('[DirectoryController] cancelDiagramSync error:', error);
+      res.status(500).json({ error: 'Failed to cancel diagram sync' });
+    }
+  }
+
+  /**
+   * GET /api/directory/:id/diagram-sync
+   */
+  public async getDiagramSyncStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const dirId = Array.isArray(id) ? id[0] : id;
+
+      const qBank = await QuestionBank.findById(dirId).select(
+        'name diagramSyncStatus diagramSyncProgress diagramSyncSummary totalQuestions'
+      );
+      if (!qBank) {
+        res.status(404).json({ error: 'Question Bank not found' });
+        return;
+      }
+
+      const [totalFlagged, attachedCount, missingCount] = await Promise.all([
+        BankQuestion.countDocuments({ directoryId: dirId, hasDiagram: true }),
+        BankQuestion.countDocuments({
+          directoryId: dirId,
+          diagramUrl: { $exists: true, $nin: [null, ''] },
+        }),
+        BankQuestion.countDocuments({
+          directoryId: dirId,
+          hasDiagram: true,
+          $or: [{ diagramUrl: { $exists: false } }, { diagramUrl: null }, { diagramUrl: '' }],
+        }),
+      ]);
+
+      res.json({
+        diagramSyncStatus: qBank.diagramSyncStatus || 'IDLE',
+        diagramSyncProgress: qBank.diagramSyncProgress,
+        diagramSyncSummary: qBank.diagramSyncSummary,
+        coverage: {
+          totalFlagged,
+          attachedCount,
+          missingCount,
+        },
+      });
+    } catch (error: any) {
+      console.error('[DirectoryController] getDiagramSyncStatus error:', error);
+      res.status(500).json({ error: 'Failed to load diagram sync status' });
     }
   }
 

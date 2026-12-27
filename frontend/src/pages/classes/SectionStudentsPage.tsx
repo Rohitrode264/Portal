@@ -3,6 +3,8 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { api } from '../../lib/api';
 import { Loader2, ArrowLeft, Users, ShieldCheck, Download } from 'lucide-react';
+import { Button } from '../../components/ui/Button';
+import { Badge } from '../../components/ui/Badge';
 import toast from 'react-hot-toast';
 
 type PortalSection = {
@@ -44,7 +46,7 @@ export function SectionStudentsPage() {
     }
   };
 
-  const coordinatorName = section?.coordinatorCpId 
+  const coordinatorName = section?.coordinatorCpId
     ? staff.find(s => s.cpId === section.coordinatorCpId)?.name || section.coordinatorCpId
     : null;
 
@@ -55,13 +57,13 @@ export function SectionStudentsPage() {
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement('a');
       link.href = url;
-      
+
       let fileName = `${group}_Section_${sectionName}_Students.xlsx`;
       if (classMeta) {
         fileName = `${classMeta.className}_${classMeta.academicYear}_${group}_Sec_${sectionName}.xlsx`.replace(/ /g, '_');
       }
       link.setAttribute('download', fileName);
-      
+
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -76,83 +78,115 @@ export function SectionStudentsPage() {
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
+      <div className="space-y-6 animate-fade-in max-w-5xl">
         {/* Header */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <button 
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <button
+              type="button"
               onClick={() => navigate(`/classes/${classId}/group/${group}`)}
-              className="p-2 -ml-2 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 transition-colors"
+              aria-label="Back to sections"
+              className="w-10 h-10 rounded-full bg-surface-container-lowest border border-outline-variant flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors cursor-pointer shrink-0"
             >
-              <ArrowLeft size={20} />
+              <ArrowLeft size={18} />
             </button>
             <div>
-              <h1 className="text-xl font-bold text-gray-900 flex items-center gap-2">
-                <span className="w-7 h-7 rounded bg-blue-100 text-blue-700 flex items-center justify-center text-[15px]">
+              <h1 className="text-[20px] sm:text-[24px] font-bold text-on-surface flex items-center gap-2.5 tracking-tight">
+                <span className="w-8 h-8 rounded-xl bg-primary text-on-primary flex items-center justify-center text-[14px] font-extrabold shrink-0">
                   {sectionName}
                 </span>
                 Section {sectionName} Roster
               </h1>
-              <p className="text-sm text-gray-500 mt-1">{group} Group</p>
+              <p className="text-[13px] text-on-surface-variant mt-1">
+                {classMeta?.className ? `${classMeta.className} · ` : ''}
+                {group} Stream
+              </p>
             </div>
           </div>
-          <button
+          <Button
+            variant="outline"
+            size="md"
             onClick={handleExport}
-            disabled={exporting}
-            className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-200 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors shadow-sm disabled:opacity-50"
+            isLoading={exporting}
+            leftIcon={<Download size={15} />}
           >
-            {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
             Export Excel
-          </button>
+          </Button>
         </div>
 
         {loading ? (
           <div className="flex justify-center py-16">
-            <Loader2 className="animate-spin text-gray-300" size={24} />
+            <Loader2 className="animate-spin text-on-surface-variant" size={26} />
           </div>
         ) : !section ? (
-          <div className="bg-white border border-gray-100 rounded-xl p-12 flex flex-col items-center text-center gap-2">
-            <Users size={28} className="text-gray-200 mb-1" />
-            <p className="text-sm font-medium text-gray-600">Section not found</p>
-            <p className="text-xs text-gray-400">This section might not exist or has been repartitioned.</p>
+          <div className="card p-14 flex flex-col items-center text-center gap-2">
+            <Users size={30} className="text-on-surface-variant opacity-40 mb-1" />
+            <p className="text-[15px] font-semibold text-on-surface">Section not found</p>
+            <p className="text-[13px] text-on-surface-variant">
+              This section might not exist or has been repartitioned.
+            </p>
           </div>
         ) : (
-          <div className="bg-white border border-gray-100 rounded-xl overflow-hidden shadow-sm">
-            <div className="px-5 py-4 border-b border-gray-50 flex items-center justify-between bg-gray-50/50">
-              <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
-                <ShieldCheck size={16} className={coordinatorName ? 'text-emerald-500' : 'text-gray-400'} />
-                Coordinator: {coordinatorName || 'Not Assigned'}
+          <div className="table-shell">
+            <div className="px-5 py-4 border-b border-outline-variant/75 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-surface-container-low/75">
+              <div className="flex items-center gap-2 text-[13.5px] font-semibold text-on-surface">
+                <ShieldCheck size={16} className={coordinatorName ? 'text-emerald-500' : 'text-on-surface-variant'} />
+                <span>Coordinator: {coordinatorName || 'Not Assigned'}</span>
               </div>
-              <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
-                Total Students: {section.students.length}
-              </p>
+              <Badge variant="default" size="md">
+                {section.students.length} {section.students.length === 1 ? 'student' : 'students'}
+              </Badge>
             </div>
-            
-            <div className="divide-y divide-gray-50">
-              {section.students.length === 0 ? (
-                <div className="p-8 text-center text-sm text-gray-400">No students in this section</div>
-              ) : (
-                section.students.map((student, index) => (
-                  <div key={student.id} className="px-5 py-3.5 flex items-center justify-between hover:bg-gray-50/50 transition-colors">
-                    <div className="flex items-center gap-4">
-                      <span className="text-xs font-semibold text-gray-400 w-4">{index + 1}.</span>
-                      <div className="w-8 h-8 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center text-xs font-bold shrink-0">
-                        {student.name?.charAt(0) || '?'}
-                      </div>
-                      <div>
-                        <p className="text-[14px] font-semibold text-gray-900">{student.name}</p>
-                        <p className="text-[12px] text-gray-400 font-mono mt-0.5">{student.admissionNumber}</p>
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-[12px] font-medium text-gray-500">
-                        {student.whatsappNumber || student.phone || 'No Contact'}
-                      </p>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
+
+            {section.students.length === 0 ? (
+              <div className="p-10 text-center text-[13.5px] text-on-surface-variant">
+                No students in this section
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th className="w-12">#</th>
+                      <th>Student</th>
+                      <th>Admission ID</th>
+                      <th className="text-right">Contact</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {section.students.map((student, index) => (
+                      <tr
+                        key={student.id}
+                        onClick={() => navigate(`/students/${student.id}`)}
+                        className="cursor-pointer"
+                      >
+                        <td className="font-mono text-xs text-on-surface-variant">
+                          {index + 1}
+                        </td>
+                        <td>
+                          <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 rounded-full bg-surface-container text-on-surface border border-outline-variant/60 flex items-center justify-center text-xs font-bold shrink-0">
+                              {student.name?.charAt(0)?.toUpperCase() || '?'}
+                            </div>
+                            <span className="text-[13.5px] font-semibold text-on-surface">
+                              {student.name}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <span className="font-mono text-[12px] px-2.5 py-1 rounded-lg bg-surface-container-low text-on-surface-variant">
+                            {student.admissionNumber}
+                          </span>
+                        </td>
+                        <td className="text-right font-mono text-[12.5px] text-on-surface-variant">
+                          {student.whatsappNumber || student.phone || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Printer, FileText, BarChart2, Award, BookOpen, Users, Calendar, UserRound } from 'lucide-react';
+import { ArrowLeft, Printer } from 'lucide-react';
 import { useReactToPrint } from 'react-to-print';
 import { api } from '../../lib/api';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
 
 interface StudentProfile {
     id: string;
@@ -15,6 +16,18 @@ interface StudentProfile {
     academicYear: string;
     className: string;
     section: string | null;
+}
+
+interface EstimatedCetSummary {
+    calculationMode: 'EXACT_SESSION' | 'HISTORICAL_ESTIMATE' | 'INSUFFICIENT_DATA';
+    isOfficialPercentile: boolean;
+    officialPercentile: number | null;
+    min: number | null;
+    max: number | null;
+    mid: number | null;
+    referenceYear: number | null;
+    meritNoMin: number | null;
+    meritNoMax: number | null;
 }
 
 interface ExamSummary {
@@ -30,6 +43,13 @@ interface ExamSummary {
     percentile: number;
     totalAttended: number;
     subjectScores: Record<string, { score: number; correct: number; wrong: number; unattempted: number }>;
+    estimatedCetPercentile?: EstimatedCetSummary | null;
+}
+
+interface ClassStats {
+    classPercentile: number | null;
+    classRank: number | null;
+    totalClassmates: number;
 }
 
 export function StudentProfilePage() {
@@ -37,6 +57,7 @@ export function StudentProfilePage() {
     const navigate = useNavigate();
     const [profile, setProfile] = useState<StudentProfile | null>(null);
     const [exams, setExams] = useState<ExamSummary[]>([]);
+    const [classStats, setClassStats] = useState<ClassStats | null>(null);
     const [loading, setLoading] = useState(true);
 
     const printRef = useRef<HTMLDivElement>(null);
@@ -49,6 +70,7 @@ export function StudentProfilePage() {
                 const res = await api.get(`/student/${id}/profile`);
                 setProfile(res.data.profile);
                 setExams(res.data.exams);
+                setClassStats(res.data.classStats || null);
             } catch (err) {
                 console.error(err);
             } finally {
@@ -75,207 +97,485 @@ export function StudentProfilePage() {
     };
 
     if (loading) {
-        return <DashboardLayout><div className="p-8 text-center text-gray-500">Loading Profile...</div></DashboardLayout>;
+        return (
+            <DashboardLayout>
+                <LoadingSpinner fullPage />
+            </DashboardLayout>
+        );
     }
 
     if (!profile) {
-        return <DashboardLayout><div className="p-8 text-center text-red-500">Student not found</div></DashboardLayout>;
+        return (
+            <DashboardLayout>
+                <div className="max-w-5xl mx-auto py-20 text-center">
+                    <p style={{ color: 'var(--text)' }} className="text-base font-semibold">Student not found</p>
+                    <button
+                        onClick={() => navigate('/students')}
+                        style={{ color: 'var(--accent)' }}
+                        className="mt-3 text-sm font-medium hover:underline cursor-pointer"
+                    >
+                        Back to Students
+                    </button>
+                </div>
+            </DashboardLayout>
+        );
     }
 
-    const avgScore = exams.length > 0 ? (exams.reduce((a, b) => a + (b.score / b.maxMarks * 100), 0) / exams.length).toFixed(1) : '0.0';
-    const bestRank = exams.length > 0 ? Math.min(...exams.map(e => e.rank)) : 'N/A';
-    
-    const totalAttempted = exams.reduce((a, b) => a + b.correct + b.wrong, 0);
-    const totalCorrect = exams.reduce((a, b) => a + b.correct, 0);
-    const accuracy = totalAttempted > 0 ? ((totalCorrect / totalAttempted) * 100).toFixed(1) : '0.0';
+    const avgScore =
+        exams.length > 0
+            ? (
+                  exams.reduce(
+                      (a, b) => a + (b.maxMarks > 0 ? (b.score / b.maxMarks) * 100 : 0),
+                      0
+                  ) / exams.length
+              ).toFixed(1)
+            : '0.0';
+
+    const bestRank = exams.length > 0 ? Math.min(...exams.map((e) => e.rank)) : null;
+
+    const classPercentileValue =
+        classStats?.classPercentile !== null && classStats?.classPercentile !== undefined
+            ? `${classStats.classPercentile.toFixed(2)}%`
+            : 'N/A';
+
+    const initials = profile.name
+        .split(' ')
+        .filter(Boolean)
+        .map((w) => w[0])
+        .join('')
+        .slice(0, 2)
+        .toUpperCase();
 
     return (
         <DashboardLayout>
-            <div className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8">
-                {/* Header Banner */}
-                <div className="relative rounded-[2rem] bg-blue-50 h-48 w-full shadow-sm overflow-hidden border border-blue-100/50">
-                    <div className="absolute top-0 right-0 -mr-20 -mt-20 w-72 h-72 rounded-full bg-blue-100/50 blur-3xl"></div>
-                    <div className="absolute bottom-0 left-20 -mb-20 w-56 h-56 rounded-full bg-indigo-100/40 blur-2xl"></div>
-                    
-                    <button onClick={() => navigate('/students')} className="absolute top-6 left-6 p-2.5 bg-white/60 hover:bg-white backdrop-blur-md border border-white/40 rounded-full text-gray-700 hover:text-gray-900 shadow-sm transition-all">
-                        <ArrowLeft size={20} />
+            <div className="max-w-5xl mx-auto space-y-6 animate-fade-in">
+                {/* ── Minimal Top Bar ───────────────────────────────────────── */}
+                <div className="flex items-center justify-between gap-4">
+                    <button
+                        onClick={() => navigate('/students')}
+                        style={{ color: 'var(--text-muted)' }}
+                        className="inline-flex items-center gap-2 text-[13px] font-medium hover:opacity-80 transition-opacity cursor-pointer"
+                    >
+                        <ArrowLeft size={16} />
+                        <span>Students</span>
                     </button>
-                    
-                    <div className="absolute top-6 right-6">
-                        <button 
-                            onClick={triggerCumulativePrint} 
-                            className="flex items-center gap-2 px-5 py-2.5 bg-white/80 backdrop-blur-md text-blue-700 font-bold rounded-2xl shadow-sm border border-white hover:bg-white hover:shadow-md hover:-translate-y-0.5 transition-all duration-200"
-                        >
-                            <Printer size={18} /> Print Cumulative (A5)
-                        </button>
+
+                    <button
+                        onClick={triggerCumulativePrint}
+                        style={{
+                            background: 'var(--primary)',
+                            color: 'var(--primary-text)',
+                        }}
+                        className="inline-flex items-center gap-2 px-4 h-9 rounded-xl text-[12.5px] font-semibold hover:opacity-90 transition-opacity cursor-pointer shadow-2xs"
+                    >
+                        <Printer size={14} />
+                        <span>Print Cumulative (A5)</span>
+                    </button>
+                </div>
+
+                {/* ── Profile Identity Header ───────────────────────────────── */}
+                <div
+                    style={{
+                        background: 'var(--surface)',
+                        borderColor: 'var(--border)',
+                    }}
+                    className="rounded-2xl border p-6"
+                >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                        <div className="flex items-center gap-4 min-w-0">
+                            <div
+                                style={{
+                                    background: 'var(--surface-sub)',
+                                    color: 'var(--text)',
+                                    borderColor: 'var(--border)',
+                                }}
+                                className="w-14 h-14 rounded-2xl border flex items-center justify-center text-lg font-bold tracking-tight shrink-0"
+                            >
+                                {initials}
+                            </div>
+
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-2.5 flex-wrap">
+                                    <h1
+                                        style={{ color: 'var(--text)' }}
+                                        className="text-xl font-bold tracking-tight truncate"
+                                    >
+                                        {profile.name}
+                                    </h1>
+                                    <span
+                                        style={{
+                                            background: 'var(--surface-sub)',
+                                            color: 'var(--text-sub)',
+                                            borderColor: 'var(--border)',
+                                        }}
+                                        className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded-md border"
+                                    >
+                                        {profile.admissionNumber}
+                                    </span>
+                                </div>
+
+                                <div
+                                    style={{ color: 'var(--text-muted)' }}
+                                    className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] mt-1.5"
+                                >
+                                    <span>{profile.className}</span>
+                                    <span className="opacity-40">·</span>
+                                    <span
+                                        style={{
+                                            background:
+                                                profile.cetBucket === 'PCM'
+                                                    ? 'var(--accent-light)'
+                                                    : 'var(--success-light)',
+                                            color:
+                                                profile.cetBucket === 'PCM'
+                                                    ? 'var(--accent)'
+                                                    : 'var(--success)',
+                                        }}
+                                        className="text-[11px] font-bold px-2 py-0.5 rounded-md"
+                                    >
+                                        {profile.cetBucket}
+                                    </span>
+                                    {profile.section && (
+                                        <>
+                                            <span className="opacity-40">·</span>
+                                            <span>Section {profile.section}</span>
+                                        </>
+                                    )}
+                                    <span className="opacity-40">·</span>
+                                    <span>{profile.academicYear}</span>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 -mt-16 px-4 mb-12">
-                    
-                    {/* Left Column - Profile Card */}
-                    <div className="lg:col-span-1 space-y-6">
-                        <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100/80 relative mt-2 hover:shadow-md transition-shadow">
-                            <div className="absolute -top-14 left-6 w-28 h-28 rounded-full bg-white p-2 shadow-sm border border-gray-50">
-                                <div className="w-full h-full bg-blue-50 rounded-full flex items-center justify-center text-blue-600">
-                                    <UserRound size={48} strokeWidth={2.5} />
-                                </div>
-                            </div>
-                            
-                            <div className="pt-16 pb-2">
-                                <h1 className="text-2xl font-black text-gray-900 tracking-tight leading-tight">{profile.name}</h1>
-                                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-green-50 text-green-700 mt-2 mb-6 border border-green-100/50">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>
-                                    <span className="text-[11px] font-bold uppercase tracking-wider">ID: {profile.admissionNumber}</span>
-                                </div>
-                                
-                                <div className="space-y-1 pt-2">
-                                    <div className="flex items-center gap-4 p-3 rounded-2xl hover:bg-gray-50 transition-colors">
-                                        <div className="w-10 h-10 rounded-full bg-blue-50 flex items-center justify-center text-blue-600 shrink-0">
-                                            <BookOpen size={18} />
-                                        </div>
-                                        <div>
-                                            <div className="text-gray-400 text-[10px] font-bold uppercase tracking-wider mb-0.5">Class & Group</div>
-                                            <div className="font-bold text-gray-900 text-sm">{profile.className} <span className="text-gray-300 mx-1">•</span> <span className="text-blue-600 bg-blue-50 px-1.5 py-0.5 rounded text-xs">{profile.cetBucket}</span></div>
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center gap-4 p-3 rounded-2xl hover:bg-gray-50 transition-colors">
-                                        <div className="w-10 h-10 rounded-full bg-purple-50 flex items-center justify-center text-purple-600 shrink-0">
-                                            <Users size={18} />
-                                        </div>
-                                        <div>
-                                            <div className="text-gray-400 text-[10px] font-bold uppercase tracking-wider mb-0.5">Batch / Section</div>
-                                            <div className="font-bold text-gray-900 text-sm">{profile.section || 'Not assigned'}</div>
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center gap-4 p-3 rounded-2xl hover:bg-gray-50 transition-colors">
-                                        <div className="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center text-amber-600 shrink-0">
-                                            <Calendar size={18} />
-                                        </div>
-                                        <div>
-                                            <div className="text-gray-400 text-[10px] font-bold uppercase tracking-wider mb-0.5">Academic Year</div>
-                                            <div className="font-bold text-gray-900 text-sm">{profile.academicYear}</div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                {/* ── Minimal KPI Strip ─────────────────────────────────────── */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div
+                        style={{
+                            background: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                        className="rounded-2xl border p-5"
+                    >
+                        <p
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[11px] font-semibold uppercase tracking-wider"
+                        >
+                            Exams Taken
+                        </p>
+                        <p
+                            style={{ color: 'var(--text)' }}
+                            className="text-2xl font-bold tracking-tight tabular-nums mt-2"
+                        >
+                            {exams.length}
+                        </p>
+                        <p
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[12px] mt-1"
+                        >
+                            Completed tests
+                        </p>
                     </div>
-                    
-                    {/* Right Column - Stats & History */}
-                    <div className="lg:col-span-2 space-y-6">
-                        
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-16 lg:pt-2">
-                            <div className="bg-gradient-to-br from-blue-50/80 to-blue-100/50 rounded-3xl p-5 flex flex-col justify-between border border-blue-100/60 shadow-[0_2px_10px_rgba(0,0,0,0.02)] hover:shadow-md hover:-translate-y-1 transition-all duration-300 relative overflow-hidden group">
-                                <div className="absolute -right-4 -bottom-4 opacity-5 group-hover:scale-110 group-hover:rotate-6 transition-transform duration-500 text-blue-600">
-                                    <BarChart2 size={100} />
-                                </div>
-                                <div className="flex items-center gap-3 mb-4 relative z-10">
-                                    <div className="w-9 h-9 rounded-2xl bg-white text-blue-600 flex items-center justify-center shadow-sm">
-                                        <BarChart2 size={18} />
-                                    </div>
-                                    <div className="text-[10px] font-extrabold text-blue-800/80 uppercase tracking-widest leading-tight">Exams<br/>Taken</div>
-                                </div>
-                                <div className="text-3xl font-black text-blue-950 tracking-tight relative z-10">{exams.length}</div>
-                            </div>
 
-                            <div className="bg-gradient-to-br from-emerald-50/80 to-emerald-100/50 rounded-3xl p-5 flex flex-col justify-between border border-emerald-100/60 shadow-[0_2px_10px_rgba(0,0,0,0.02)] hover:shadow-md hover:-translate-y-1 transition-all duration-300 relative overflow-hidden group">
-                                <div className="absolute -right-4 -bottom-4 opacity-5 group-hover:scale-110 group-hover:rotate-6 transition-transform duration-500 text-emerald-600">
-                                    <FileText size={100} />
-                                </div>
-                                <div className="flex items-center gap-3 mb-4 relative z-10">
-                                    <div className="w-9 h-9 rounded-2xl bg-white text-emerald-600 flex items-center justify-center shadow-sm">
-                                        <FileText size={18} />
-                                    </div>
-                                    <div className="text-[10px] font-extrabold text-emerald-800/80 uppercase tracking-widest leading-tight">Avg<br/>Score</div>
-                                </div>
-                                <div className="text-3xl font-black text-emerald-950 tracking-tight relative z-10">{avgScore}%</div>
-                            </div>
+                    <div
+                        style={{
+                            background: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                        className="rounded-2xl border p-5"
+                    >
+                        <p
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[11px] font-semibold uppercase tracking-wider"
+                        >
+                            Average Score
+                        </p>
+                        <p
+                            style={{ color: 'var(--text)' }}
+                            className="text-2xl font-bold tracking-tight tabular-nums mt-2"
+                        >
+                            {avgScore}%
+                        </p>
+                        <p
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[12px] mt-1"
+                        >
+                            Across {exams.length} {exams.length === 1 ? 'exam' : 'exams'}
+                        </p>
+                    </div>
 
-                            <div className="bg-gradient-to-br from-purple-50/80 to-purple-100/50 rounded-3xl p-5 flex flex-col justify-between border border-purple-100/60 shadow-[0_2px_10px_rgba(0,0,0,0.02)] hover:shadow-md hover:-translate-y-1 transition-all duration-300 relative overflow-hidden group">
-                                <div className="absolute -right-4 -bottom-4 opacity-5 group-hover:scale-110 group-hover:rotate-6 transition-transform duration-500 text-purple-600">
-                                    <Award size={100} />
-                                </div>
-                                <div className="flex items-center gap-3 mb-4 relative z-10">
-                                    <div className="w-9 h-9 rounded-2xl bg-white text-purple-600 flex items-center justify-center shadow-sm">
-                                        <Award size={18} />
-                                    </div>
-                                    <div className="text-[10px] font-extrabold text-purple-800/80 uppercase tracking-widest leading-tight">Best<br/>Rank</div>
-                                </div>
-                                <div className="text-3xl font-black text-purple-950 tracking-tight relative z-10">#{bestRank}</div>
-                            </div>
+                    <div
+                        style={{
+                            background: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                        className="rounded-2xl border p-5"
+                    >
+                        <p
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[11px] font-semibold uppercase tracking-wider"
+                        >
+                            Class Percentile
+                        </p>
+                        <p
+                            style={{ color: 'var(--accent)' }}
+                            className="text-2xl font-bold tracking-tight tabular-nums mt-2"
+                        >
+                            {classPercentileValue}
+                        </p>
+                        <p
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[12px] mt-1 tabular-nums"
+                        >
+                            {classStats?.classRank && classStats.totalClassmates > 0
+                                ? `Rank #${classStats.classRank} of ${classStats.totalClassmates} in class`
+                                : 'No class ranking yet'}
+                        </p>
+                    </div>
 
-                            <div className="bg-gradient-to-br from-amber-50/80 to-amber-100/50 rounded-3xl p-5 flex flex-col justify-between border border-amber-100/60 shadow-[0_2px_10px_rgba(0,0,0,0.02)] hover:shadow-md hover:-translate-y-1 transition-all duration-300 relative overflow-hidden group">
-                                <div className="absolute -right-4 -bottom-4 opacity-5 group-hover:scale-110 group-hover:rotate-6 transition-transform duration-500 text-amber-600">
-                                    <BarChart2 size={100} />
-                                </div>
-                                <div className="flex items-center gap-3 mb-4 relative z-10">
-                                    <div className="w-9 h-9 rounded-2xl bg-white text-amber-600 flex items-center justify-center shadow-sm">
-                                        <BarChart2 size={18} />
-                                    </div>
-                                    <div className="text-[10px] font-extrabold text-amber-800/80 uppercase tracking-widest leading-tight">Overall<br/>Accuracy</div>
-                                </div>
-                                <div className="text-3xl font-black text-amber-950 tracking-tight relative z-10">{accuracy}%</div>
-                            </div>
-                        </div>
+                    <div
+                        style={{
+                            background: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                        }}
+                        className="rounded-2xl border p-5"
+                    >
+                        <p
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[11px] font-semibold uppercase tracking-wider"
+                        >
+                            Best Exam Rank
+                        </p>
+                        <p
+                            style={{ color: 'var(--text)' }}
+                            className="text-2xl font-bold tracking-tight tabular-nums mt-2"
+                        >
+                            {bestRank !== null ? `#${bestRank}` : 'N/A'}
+                        </p>
+                        <p
+                            style={{ color: 'var(--text-muted)' }}
+                            className="text-[12px] mt-1"
+                        >
+                            Highest single-test rank
+                        </p>
+                    </div>
+                </div>
 
-                        <div className="bg-white rounded-3xl overflow-hidden shadow-sm border border-gray-100/80">
-                            <div className="px-6 py-5 border-b border-gray-50 flex items-center justify-between">
-                                <h2 className="text-lg font-black text-gray-900 tracking-tight">Exam History</h2>
-                            </div>
-                            <div className="overflow-x-auto">
-                                <table className="w-full text-left border-collapse">
-                                    <thead>
-                                        <tr className="bg-gray-50/50">
-                                            <th className="px-6 py-4 text-[11px] font-bold tracking-wider text-gray-500 uppercase">Exam Title</th>
-                                            <th className="px-6 py-4 text-[11px] font-bold tracking-wider text-gray-500 uppercase">Score</th>
-                                            <th className="px-6 py-4 text-[11px] font-bold tracking-wider text-gray-500 uppercase">Rank / Total</th>
-                                            <th className="px-6 py-4 text-[11px] font-bold tracking-wider text-gray-500 uppercase">Accuracy</th>
-                                            <th className="px-6 py-4 text-[11px] font-bold tracking-wider text-gray-500 uppercase text-right">Actions</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-gray-50">
-                                        {exams.length === 0 ? (
-                                            <tr>
-                                                <td colSpan={5} className="px-6 py-12 text-center text-gray-400 font-medium text-sm">No exams taken yet.</td>
-                                            </tr>
-                                        ) : exams.map((exam) => (
-                                            <tr key={exam.examId} className="hover:bg-blue-50/30 transition-colors">
+                {/* ── Exam History Table ────────────────────────────────────── */}
+                <div className="table-shell">
+                    <div
+                        style={{ borderColor: 'var(--border)' }}
+                        className="px-6 py-4 border-b flex items-center justify-between bg-surface-container-low/50"
+                    >
+                        <h2
+                            style={{ color: 'var(--text)' }}
+                            className="text-[15px] font-semibold tracking-tight"
+                        >
+                            Exam History
+                        </h2>
+                        <span
+                            style={{
+                                background: 'var(--surface-sub)',
+                                color: 'var(--text-muted)',
+                            }}
+                            className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full tabular-nums"
+                        >
+                            {exams.length} {exams.length === 1 ? 'test' : 'tests'}
+                        </span>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                        <table className="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Exam</th>
+                                    <th>Score</th>
+                                    <th>Rank</th>
+                                    <th className="whitespace-nowrap">Class %ile</th>
+                                    <th className="whitespace-nowrap">Est. MHT-CET %ile</th>
+                                    <th className="text-right">Report</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {exams.length === 0 ? (
+                                    <tr>
+                                        <td
+                                            colSpan={6}
+                                            style={{ color: 'var(--text-muted)' }}
+                                            className="px-6 py-14 text-center text-sm"
+                                        >
+                                            No exams taken yet.
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    exams.map((exam) => {
+                                        const pct =
+                                            exam.maxMarks > 0
+                                                ? ((exam.score / exam.maxMarks) * 100).toFixed(1)
+                                                : '0.0';
+
+                                        return (
+                                            <tr
+                                                key={exam.examId}
+                                                style={{ borderColor: 'var(--border)' }}
+                                                className="hover:bg-[var(--table-row-hover)] transition-colors"
+                                            >
                                                 <td className="px-6 py-4">
-                                                    <div className="font-bold text-gray-900 text-sm">{exam.title}</div>
-                                                    <div className="text-xs text-gray-500 font-medium mt-0.5">{new Date(exam.scheduledAt).toLocaleDateString()}</div>
-                                                </td>
-                                                <td className="px-6 py-4">
-                                                    <div className="font-black text-gray-900 text-sm">{exam.score} <span className="text-gray-400 font-medium text-xs">/ {exam.maxMarks}</span></div>
-                                                    <div className="text-[10px] text-gray-500 font-bold tracking-wide mt-0.5 flex gap-1.5">
-                                                        <span className="text-emerald-600">C:{exam.correct}</span>
-                                                        <span className="text-red-500">W:{exam.wrong}</span>
-                                                        <span className="text-gray-400">U:{exam.unattempted}</span>
+                                                    <div
+                                                        style={{ color: 'var(--text)' }}
+                                                        className="text-[13.5px] font-semibold"
+                                                    >
+                                                        {exam.title}
+                                                    </div>
+                                                    <div
+                                                        style={{ color: 'var(--text-muted)' }}
+                                                        className="text-[12px] mt-0.5 tabular-nums"
+                                                    >
+                                                        {new Date(exam.scheduledAt).toLocaleDateString('en-IN', {
+                                                            day: '2-digit',
+                                                            month: 'short',
+                                                            year: 'numeric',
+                                                        })}
                                                     </div>
                                                 </td>
-                                                <td className="px-6 py-4">
-                                                    <span className="font-black text-gray-900 text-sm">#{exam.rank}</span>
-                                                    <span className="text-gray-400 font-medium text-xs ml-1">/ {exam.totalAttended}</span>
+
+                                                <td className="px-6 py-4 tabular-nums">
+                                                    <div className="flex items-baseline gap-2">
+                                                        <span
+                                                            style={{ color: 'var(--text)' }}
+                                                            className="text-[13.5px] font-semibold"
+                                                        >
+                                                            {exam.score}
+                                                            <span
+                                                                style={{ color: 'var(--text-muted)' }}
+                                                                className="font-normal text-[12px]"
+                                                            >
+                                                                /{exam.maxMarks}
+                                                            </span>
+                                                        </span>
+                                                        <span
+                                                            style={{ color: 'var(--text-sub)' }}
+                                                            className="text-[12px] font-medium"
+                                                        >
+                                                            ({pct}%)
+                                                        </span>
+                                                    </div>
+                                                    <div
+                                                        style={{ color: 'var(--text-muted)' }}
+                                                        className="text-[11px] mt-0.5 flex gap-2"
+                                                    >
+                                                        <span style={{ color: 'var(--success)' }}>
+                                                            {exam.correct} correct
+                                                        </span>
+                                                        <span>·</span>
+                                                        <span style={{ color: 'var(--danger)' }}>
+                                                            {exam.wrong} wrong
+                                                        </span>
+                                                        <span>·</span>
+                                                        <span>{exam.unattempted} skipped</span>
+                                                    </div>
                                                 </td>
-                                                <td className="px-6 py-4">
-                                                    <span className="inline-flex px-2 py-1 bg-amber-50 text-amber-700 rounded-lg text-xs font-black">
-                                                        {((exam.correct / (exam.correct + exam.wrong) * 100) || 0).toFixed(1)}%
+
+                                                <td className="px-6 py-4 tabular-nums">
+                                                    <span
+                                                        style={{ color: 'var(--text)' }}
+                                                        className="text-[13.5px] font-semibold"
+                                                    >
+                                                        #{exam.rank}
+                                                    </span>
+                                                    <span
+                                                        style={{ color: 'var(--text-muted)' }}
+                                                        className="text-[12px] ml-1"
+                                                    >
+                                                        / {exam.totalAttended}
                                                     </span>
                                                 </td>
-                                                <td className="px-6 py-4 text-right">
-                                                    <button 
-                                                        onClick={() => triggerExamPrint(exam)}
-                                                        className="py-2 px-4 text-xs inline-flex items-center justify-center gap-2 bg-white border border-gray-200 text-gray-700 font-bold rounded-xl shadow-sm hover:bg-gray-50 hover:border-gray-300 hover:text-gray-900 transition-all"
+
+                                                <td className="px-6 py-4 tabular-nums">
+                                                    <span
+                                                        style={{
+                                                            background: 'var(--accent-light)',
+                                                            color: 'var(--accent)',
+                                                        }}
+                                                        className="inline-flex px-2.5 py-1 rounded-lg text-[12px] font-semibold"
                                                     >
-                                                        <Printer size={14} className="text-gray-500" /> Print
+                                                        {exam.percentile !== null && exam.percentile !== undefined
+                                                            ? `${exam.percentile.toFixed(1)}%ile`
+                                                            : 'N/A'}
+                                                    </span>
+                                                </td>
+
+                                                <td className="px-6 py-4 tabular-nums">
+                                                    {exam.estimatedCetPercentile?.isOfficialPercentile &&
+                                                    exam.estimatedCetPercentile.officialPercentile !== null ? (
+                                                        <div>
+                                                            <span className="inline-flex px-2.5 py-1 rounded-lg text-[12px] font-semibold bg-emerald-50 text-emerald-700">
+                                                                {exam.estimatedCetPercentile.officialPercentile.toFixed(2)}%
+                                                            </span>
+                                                            <div
+                                                                style={{ color: 'var(--text-muted)' }}
+                                                                className="text-[10.5px] mt-0.5"
+                                                            >
+                                                                Official CET
+                                                            </div>
+                                                        </div>
+                                                    ) : exam.estimatedCetPercentile?.min !== null &&
+                                                      exam.estimatedCetPercentile?.max !== null &&
+                                                      exam.estimatedCetPercentile ? (
+                                                        <div
+                                                            title={
+                                                                exam.estimatedCetPercentile.meritNoMin &&
+                                                                exam.estimatedCetPercentile.meritNoMax
+                                                                    ? `Est. Maharashtra CAP Rank: ${exam.estimatedCetPercentile.meritNoMin.toLocaleString()}–${exam.estimatedCetPercentile.meritNoMax.toLocaleString()} (Ref ${exam.estimatedCetPercentile.referenceYear ?? ''})`
+                                                                    : 'Estimated MHT-CET state-level percentile range'
+                                                            }
+                                                        >
+                                                            <span className="inline-flex px-2.5 py-1 rounded-lg text-[12px] font-semibold bg-indigo-50 text-indigo-700 whitespace-nowrap">
+                                                                {exam.estimatedCetPercentile.min.toFixed(1)}–
+                                                                {exam.estimatedCetPercentile.max.toFixed(1)}%
+                                                            </span>
+                                                            {exam.estimatedCetPercentile.meritNoMin !== null &&
+                                                                exam.estimatedCetPercentile.meritNoMax !== null && (
+                                                                    <div
+                                                                        style={{ color: 'var(--text-muted)' }}
+                                                                        className="text-[10.5px] mt-0.5"
+                                                                    >
+                                                                        CAP #{exam.estimatedCetPercentile.meritNoMin.toLocaleString()}–
+                                                                        {exam.estimatedCetPercentile.meritNoMax.toLocaleString()}
+                                                                    </div>
+                                                                )}
+                                                        </div>
+                                                    ) : (
+                                                        <span
+                                                            style={{ color: 'var(--text-muted)' }}
+                                                            className="text-[12px]"
+                                                        >
+                                                            —
+                                                        </span>
+                                                    )}
+                                                </td>
+
+                                                <td className="px-6 py-4 text-right">
+                                                    <button
+                                                        onClick={() => triggerExamPrint(exam)}
+                                                        style={{
+                                                            background: 'var(--surface)',
+                                                            borderColor: 'var(--border)',
+                                                            color: 'var(--text-sub)',
+                                                        }}
+                                                        className="h-8 px-3 rounded-lg border text-[12px] font-medium inline-flex items-center gap-1.5 hover:opacity-80 transition-opacity cursor-pointer"
+                                                    >
+                                                        <Printer size={13} />
+                                                        <span>Print</span>
                                                     </button>
                                                 </td>
                                             </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
                     </div>
                 </div>
             </div>
@@ -368,7 +668,7 @@ export function StudentProfilePage() {
                             <div className="summary-boxes">
                                 <div className="s-box"><div className="label">Total Score</div><div className="val">{printingExam.score} <span style={{fontSize: 10, fontWeight: 600, color: '#64748b'}}>/ {printingExam.maxMarks}</span></div></div>
                                 <div className="s-box"><div className="label">Class Rank</div><div className="val">#{printingExam.rank} <span style={{fontSize: 10, fontWeight: 600, color: '#64748b'}}>/ {printingExam.totalAttended}</span></div></div>
-                                <div className="s-box"><div className="label">Accuracy</div><div className="val">{((printingExam.correct / (printingExam.correct + printingExam.wrong) * 100) || 0).toFixed(1)}%</div></div>
+                                <div className="s-box"><div className="label">Class %ile</div><div className="val">{printingExam.percentile !== null && printingExam.percentile !== undefined ? `${printingExam.percentile.toFixed(1)}%` : 'N/A'}</div></div>
                             </div>
 
                             <div style={{ fontSize: 11, fontWeight: 800, marginTop: 20, marginBottom: 8, color: '#1e293b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Subject-wise Breakdown</div>
@@ -391,7 +691,7 @@ export function StudentProfilePage() {
                             <div className="summary-boxes">
                                 <div className="s-box"><div className="label">Exams Taken</div><div className="val">{exams.length}</div></div>
                                 <div className="s-box"><div className="label">Avg Score</div><div className="val">{avgScore}%</div></div>
-                                <div className="s-box"><div className="label">Accuracy</div><div className="val">{accuracy}%</div></div>
+                                <div className="s-box"><div className="label">Class %ile</div><div className="val">{classStats?.classPercentile !== null && classStats?.classPercentile !== undefined ? `${classStats.classPercentile.toFixed(1)}%` : 'N/A'}</div></div>
                             </div>
 
                             <div>
@@ -399,24 +699,32 @@ export function StudentProfilePage() {
                                     <thead>
                                         <tr>
                                             <th>Date</th>
-                                        <th>Exam Title</th>
-                                        <th className="text-right">Score</th>
-                                        <th className="text-center">Rank</th>
-                                        <th className="text-right">Acc.</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {exams.map(e => (
-                                        <tr key={e.examId}>
-                                            <td style={{ color: '#64748b', fontWeight: 500 }}>{new Date(e.scheduledAt).toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'2-digit' })}</td>
-                                            <td className="font-bold">{e.title}</td>
-                                            <td className="text-right font-bold">{e.score}<span style={{fontSize: 9, fontWeight: 500, color: '#94a3b8'}}>/{e.maxMarks}</span></td>
-                                            <td className="text-center font-bold">#{e.rank}<span style={{fontSize: 9, fontWeight: 500, color: '#94a3b8'}}>/{e.totalAttended}</span></td>
-                                            <td className="text-right font-bold" style={{ color: '#0369a1' }}>{((e.correct / (e.correct + e.wrong) * 100) || 0).toFixed(0)}%</td>
+                                            <th>Exam Title</th>
+                                            <th className="text-right">Score</th>
+                                            <th className="text-center">Rank</th>
+                                            <th className="text-right">Class %ile</th>
+                                            <th className="text-right">Est. CET %ile</th>
                                         </tr>
-                                    ))}
-                                </tbody>
-                            </table>
+                                    </thead>
+                                    <tbody>
+                                        {exams.map(e => (
+                                            <tr key={e.examId}>
+                                                <td style={{ color: '#64748b', fontWeight: 500 }}>{new Date(e.scheduledAt).toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'2-digit' })}</td>
+                                                <td className="font-bold">{e.title}</td>
+                                                <td className="text-right font-bold">{e.score}<span style={{fontSize: 9, fontWeight: 500, color: '#94a3b8'}}>/{e.maxMarks}</span></td>
+                                                <td className="text-center font-bold">#{e.rank}<span style={{fontSize: 9, fontWeight: 500, color: '#94a3b8'}}>/{e.totalAttended}</span></td>
+                                                <td className="text-right font-bold" style={{ color: '#4338ca' }}>{e.percentile !== null && e.percentile !== undefined ? `${e.percentile.toFixed(1)}%` : '—'}</td>
+                                                <td className="text-right font-bold" style={{ color: '#4f46e5' }}>
+                                                    {e.estimatedCetPercentile?.isOfficialPercentile && e.estimatedCetPercentile.officialPercentile !== null
+                                                        ? `${e.estimatedCetPercentile.officialPercentile.toFixed(2)}%`
+                                                        : e.estimatedCetPercentile?.min !== null && e.estimatedCetPercentile?.max !== null && e.estimatedCetPercentile
+                                                        ? `${e.estimatedCetPercentile.min.toFixed(1)}–${e.estimatedCetPercentile.max.toFixed(1)}%`
+                                                        : '—'}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
                             </div>
                         </>
                     )}

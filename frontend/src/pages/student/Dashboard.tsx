@@ -284,7 +284,7 @@ export function StudentDashboard() {
                 sub="Completed exams and results will appear here."
               />
             ) : (
-              <div className="card overflow-hidden">
+              <div className="table-shell">
                 <div className="overflow-x-auto">
                   <table className="data-table">
                   <thead>
