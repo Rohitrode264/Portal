@@ -35,8 +35,11 @@ export const authenticate = async (req: AuthRequest, res: Response, next: NextFu
                 });
                 return;
             }
-            // Update lastSeen asynchronously
-            Session.updateOne({ _id: activeSession._id }, { lastSeen: new Date() }).catch(() => {});
+            // Update lastSeen at most once every 60s to keep t4g.small CPU & DB writes low
+            const lastSeenMs = activeSession.lastSeen ? new Date(activeSession.lastSeen).getTime() : 0;
+            if (Date.now() - lastSeenMs > 60_000) {
+                Session.updateOne({ _id: activeSession._id }, { lastSeen: new Date() }).catch(() => {});
+            }
         }
 
         req.user = decoded;

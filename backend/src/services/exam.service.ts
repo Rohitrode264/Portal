@@ -156,6 +156,7 @@ export class ExamService {
                 group: exam.group,
                 status: exam.status,
                 isResultPublished: exam.isResultPublished || false,
+                publishMode: exam.publishMode || 'FULL',
                 maxMarks,
                 scheduledAt: exam.scheduledAt
             },

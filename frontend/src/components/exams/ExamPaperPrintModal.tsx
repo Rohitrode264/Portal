@@ -50,10 +50,20 @@ export interface PrintableExam {
 
 type AnswerMode = 'INLINE_AND_KEY' | 'KEY_ONLY' | 'NO_ANSWERS';
 
+export interface QuestionPrintStat {
+  totalAttended: number;
+  accuracyPct: number;
+  attemptRatePct: number;
+  skippedCount: number;
+  topTrapOption: 'A' | 'B' | 'C' | 'D' | null;
+  topTrapPct: number;
+}
+
 interface ExamPaperPrintModalProps {
   isOpen: boolean;
   onClose: () => void;
   exam: PrintableExam | null;
+  questionStats?: Record<string, QuestionPrintStat>;
 }
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D'] as const;
@@ -82,12 +92,15 @@ export function ExamPaperPrintModal({
   isOpen,
   onClose,
   exam,
+  questionStats,
 }: ExamPaperPrintModalProps) {
   const [answerMode, setAnswerMode] = useState<AnswerMode>('INLINE_AND_KEY');
   const [selectedSubject, setSelectedSubject] = useState<string>('ALL');
   const [columns, setColumns] = useState<1 | 2>(1);
   const [showMarks, setShowMarks] = useState(true);
   const [separateSubjectPages, setSeparateSubjectPages] = useState(true);
+  const [showClassStats, setShowClassStats] = useState(false);
+  const [onlyMissed, setOnlyMissed] = useState(false);
   const printRef = useRef<HTMLDivElement>(null);
 
   const sanitizedTitle = useMemo(() => {
@@ -127,25 +140,32 @@ export function ExamPaperPrintModal({
   const showInlineAnswers = answerMode === 'INLINE_AND_KEY';
   const showAnswerKey = answerMode === 'INLINE_AND_KEY' || answerMode === 'KEY_ONLY';
 
-  // Compute global question numbering across sections
+  // Compute global question numbering across sections (preserving original Q# when filtering Doubt Sheet)
   let runningQuestionNo = 0;
-  const sectionsWithNumbers = visibleSections.map((sec) => {
-    const startNo = runningQuestionNo + 1;
-    const numberedQuestions = sec.questions.map((q) => {
-      runningQuestionNo += 1;
-      return { ...q, qNo: runningQuestionNo };
-    });
-    return {
-      ...sec,
-      startNo,
-      endNo: runningQuestionNo,
-      sectionMarks: sec.questions.reduce((s, q) => s + (q.marks ?? 4), 0),
-      questions: numberedQuestions,
-    };
-  });
+  const sectionsWithNumbers = visibleSections
+    .map((sec) => {
+      const startNo = runningQuestionNo + 1;
+      const numberedQuestions = sec.questions
+        .map((q) => {
+          runningQuestionNo += 1;
+          return { ...q, qNo: runningQuestionNo, stat: questionStats?.[q._id] };
+        })
+        .filter((q) => {
+          if (!onlyMissed || !questionStats) return true;
+          return q.stat && q.stat.totalAttended > 0 && q.stat.accuracyPct < 50;
+        });
+      return {
+        ...sec,
+        startNo,
+        endNo: runningQuestionNo,
+        sectionMarks: numberedQuestions.reduce((s, q) => s + (q.marks ?? 4), 0),
+        questions: numberedQuestions,
+      };
+    })
+    .filter((sec) => sec.questions.length > 0);
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex flex-col bg-black/60 backdrop-blur-xs">
+    <div className="fixed inset-0 z-[1200] flex flex-col bg-black/60 backdrop-blur-xs">
       {/* Top Toolbar */}
       <div className="bg-white border-b border-gray-200 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-xs">
         <div className="flex items-center gap-3 min-w-0">
@@ -260,6 +280,36 @@ export function ExamPaperPrintModal({
             />
             Marks
           </label>
+
+          {/* Optional Teacher Doubt Sheet Toggles (only when teacher/admin stats are passed) */}
+          {questionStats && Object.keys(questionStats).length > 0 && (
+            <>
+              <label
+                title="Print class accuracy, attempt rate & top wrong option next to each question"
+                className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 h-9 rounded-xl cursor-pointer select-none"
+              >
+                <input
+                  type="checkbox"
+                  checked={showClassStats}
+                  onChange={(e) => setShowClassStats(e.target.checked)}
+                  className="rounded text-emerald-600 focus:ring-0"
+                />
+                Class Stats
+              </label>
+              <label
+                title="Print only questions where fewer than 50% of students answered correctly"
+                className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 h-9 rounded-xl cursor-pointer select-none"
+              >
+                <input
+                  type="checkbox"
+                  checked={onlyMissed}
+                  onChange={(e) => setOnlyMissed(e.target.checked)}
+                  className="rounded text-amber-600 focus:ring-0"
+                />
+                Only &lt;50% Right
+              </label>
+            </>
+          )}
 
           {/* Separate Subject Pages Toggle (shown when All Subjects has >1 section) */}
           {selectedSubject === 'ALL' &&
@@ -528,6 +578,31 @@ export function ExamPaperPrintModal({
                                   </span>
                                 )}
                               </div>
+
+                              {/* Optional Teacher Class Analytics Badge */}
+                              {showClassStats && q.stat && q.stat.totalAttended > 0 && (
+                                <div className="mt-1.5 pl-5 flex flex-wrap items-center gap-1.5 text-[9.5px] font-bold">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border ${
+                                      q.stat.accuracyPct < 40
+                                        ? 'bg-red-50 text-red-700 border-red-200'
+                                        : q.stat.accuracyPct <= 70
+                                        ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    }`}
+                                  >
+                                    {q.stat.accuracyPct}% Right
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded border bg-gray-50 text-gray-600 border-gray-200">
+                                    {q.stat.attemptRatePct}% Attempted · {q.stat.skippedCount} Skipped
+                                  </span>
+                                  {q.stat.topTrapOption && q.stat.topTrapPct >= 20 && (
+                                    <span className="px-1.5 py-0.5 rounded border bg-amber-50 text-amber-800 border-amber-200">
+                                      Top Trap: ({q.stat.topTrapOption}) {q.stat.topTrapPct}%
+                                    </span>
+                                  )}
+                                </div>
+                              )}
 
                               {/* Attached Diagrams */}
                               {diagrams.length > 0 && (

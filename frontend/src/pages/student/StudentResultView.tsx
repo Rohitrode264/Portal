@@ -83,6 +83,7 @@ type ResultData = {
     duration: number;
     scheduledAt: string;
     maxMarks: number;
+    publishMode?: 'FULL' | 'SCORE_ONLY';
   };
   summary: {
     status: string;
@@ -550,7 +551,14 @@ export const StudentResultView = () => {
 
         {/* ── Question Cards List ────────────────────────────────────── */}
         <section className="space-y-4">
-          {filteredQuestions.length === 0 ? (
+          {data.exam.publishMode === 'SCORE_ONLY' && data.questions.length === 0 ? (
+            <div className="card p-10 text-center space-y-2">
+              <h3 className="text-[15px] font-bold text-on-surface">Scores &amp; Rank Published</h3>
+              <p className="text-sm text-on-surface-variant max-w-md mx-auto">
+                The question paper and answer key are temporarily hidden until all batches complete this test.
+              </p>
+            </div>
+          ) : filteredQuestions.length === 0 ? (
             <div className="card p-12 text-center text-sm text-on-surface-variant">
               No questions match these filters.
             </div>

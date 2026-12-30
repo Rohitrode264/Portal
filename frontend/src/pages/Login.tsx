@@ -59,14 +59,25 @@ export function LoginPage() {
     role?: string;
     message: string;
     alreadySent?: boolean;
+    deliveryWarning?: boolean;
+    deliveryStatus?: string;
     cpId?: string;
   } | null>(null);
+  const [resendCountdown, setResendCountdown] = useState(0);
   const [errorMessage, setErrorMessage] = useState('');
 
   const { login, isAuthenticated } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
+
+  useEffect(() => {
+    if (resendCountdown <= 0) return;
+    const t = setInterval(() => {
+      setResendCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [resendCountdown]);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -87,11 +98,16 @@ export function LoginPage() {
       setIsLoading(true);
       setErrorMessage('');
       const res = await api.post('/auth/login-init', { identifier });
-      const { nextStep, message, name, role, alreadySent } = res.data;
-      setUserData({ name, role, message, alreadySent });
+      const { nextStep, message, name, role, alreadySent, deliveryWarning, deliveryStatus, resendWaitSeconds } = res.data;
+      setUserData({ name, role, message, alreadySent, deliveryWarning, deliveryStatus });
       setStep(nextStep);
-      if (alreadySent) {
-        toast.success('An active OTP is already on your WhatsApp!');
+      if (typeof resendWaitSeconds === 'number' && resendWaitSeconds > 0) {
+        setResendCountdown(resendWaitSeconds);
+      }
+      if (deliveryWarning) {
+        toast.error('WhatsApp delivery may be delayed — check with coordinator if not received.');
+      } else if (alreadySent) {
+        toast.success('An active OTP is already on its way to your WhatsApp!');
       }
     } catch (error: unknown) {
       const msg =
@@ -342,7 +358,16 @@ export function LoginPage() {
 
             {/* Right Form Panel */}
             <div className="md:col-span-7 p-6 sm:p-8 md:p-10 flex flex-col justify-center">
-              {userData?.alreadySent && step === 'OTP' && (
+              {userData?.deliveryWarning && step === 'OTP' && (
+                <div className="mb-4 bg-warning-container border border-warning/30 text-on-warning-container text-xs p-3.5 rounded-2xl font-medium flex items-center gap-2.5">
+                  <AlertCircle size={16} className="shrink-0 text-warning" />
+                  <span>
+                    WhatsApp delivery ran into a delay. Wait a moment, tap Resend OTP below, or ask your exam coordinator for your code.
+                  </span>
+                </div>
+              )}
+
+              {userData?.alreadySent && !userData?.deliveryWarning && step === 'OTP' && (
                 <div className="mb-4 bg-primary-container/60 border border-primary/25 text-on-primary-container text-xs p-3.5 rounded-2xl font-medium flex items-center gap-2.5">
                   <span className="w-2 h-2 rounded-full bg-primary animate-ping shrink-0" />
                   An active OTP is already on your WhatsApp! Enter it below to continue.
@@ -484,13 +509,20 @@ export function LoginPage() {
                       </Button>
                       <p className="text-center text-xs text-on-surface-variant">
                         Didn&apos;t receive it?{' '}
-                        <button
-                          type="button"
-                          onClick={handleInitLogin}
-                          className="text-primary font-semibold hover:underline cursor-pointer"
-                        >
-                          Resend OTP
-                        </button>
+                        {resendCountdown > 0 ? (
+                          <span className="font-mono font-semibold text-on-surface-variant">
+                            Resend OTP in {resendCountdown}s
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleInitLogin}
+                            disabled={isLoading}
+                            className="text-primary font-semibold hover:underline cursor-pointer disabled:opacity-50"
+                          >
+                            Resend OTP
+                          </button>
+                        )}
                       </p>
                     </div>
                   </motion.form>

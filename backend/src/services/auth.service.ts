@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 
 export interface TokenPayload {
     userId: string;
@@ -7,14 +8,14 @@ export interface TokenPayload {
     sessionId: string;
 }
 
-// OTP resend backoff windows in milliseconds
+// OTP resend backoff windows in milliseconds (short & predictable — never locks out a student for 10m)
 const RESEND_BACKOFF_MS = [
-    0,           // 1st send: immediate
-    60_000,      // 1st resend: 60 seconds
-    5 * 60_000,  // 2nd resend: 5 minutes
-    30 * 60_000, // 3rd resend: 30 minutes
+    45_000,      // After 1st send: wait 45 seconds before issuing a new OTP
+    60_000,      // After 1st resend: 60 seconds
+    90_000,      // After 2nd resend: 90 seconds
+    2 * 60_000,  // After 3rd+ resend: 2 minutes
 ];
-const OTP_RATE_LIMIT_MS = 10 * 60_000; // 10 minutes between fresh sends
+const BCRYPT_SALT_ROUNDS = 10; // Pure-JS cost 10 is fast & safe on t4g.small
 
 export class AuthService {
     private accessSecret: string;
@@ -23,8 +24,29 @@ export class AuthService {
     private refreshExpiresIn: string;
 
     constructor() {
-        this.accessSecret = process.env.JWT_SECRET || 'portal-access-secret';
-        this.refreshSecret = process.env.JWT_REFRESH_SECRET || 'portal-refresh-secret';
+        const isProd = process.env.NODE_ENV === 'production';
+        const envAccess = (process.env.JWT_SECRET || '').trim();
+        const envRefresh = (process.env.JWT_REFRESH_SECRET || '').trim();
+
+        if (!envAccess && isProd) {
+            console.error('[Security] FATAL: JWT_SECRET is not set in production.');
+            process.exit(1);
+        }
+
+        this.accessSecret = envAccess || crypto.createHash('sha256').update(process.cwd() + '_dev_jwt').digest('hex');
+
+        if (envRefresh) {
+            this.refreshSecret = envRefresh;
+        } else {
+            if (isProd) {
+                console.warn('[Security] WARNING: JWT_REFRESH_SECRET is not set — deriving a domain-separated key from JWT_SECRET. Add JWT_REFRESH_SECRET to .env.');
+            }
+            this.refreshSecret = crypto
+                .createHash('sha256')
+                .update(`${this.accessSecret}::refresh_token_domain`)
+                .digest('hex');
+        }
+
         this.accessExpiresIn = process.env.JWT_EXPIRES_IN || '24h';
         this.refreshExpiresIn = process.env.JWT_REFRESH_EXPIRES_IN || '30d';
     }
@@ -38,7 +60,11 @@ export class AuthService {
     }
 
     generateRefreshToken(payload: Pick<TokenPayload, 'userId' | 'role'>): string {
-        return jwt.sign(payload, this.refreshSecret, { expiresIn: this.refreshExpiresIn as any });
+        return jwt.sign(
+            { ...payload, jti: crypto.randomUUID() },
+            this.refreshSecret,
+            { expiresIn: this.refreshExpiresIn as any }
+        );
     }
 
     verifyAccessToken(token: string): TokenPayload {
@@ -50,7 +76,7 @@ export class AuthService {
     }
 
     generateOtp(): string {
-        return Math.floor(100000 + Math.random() * 900000).toString();
+        return crypto.randomInt(100000, 1000000).toString();
     }
 
     hashToken(token: string): string {
@@ -58,32 +84,44 @@ export class AuthService {
     }
 
     hashPassword(password: string): string {
-        return crypto.createHash('sha256').update(password).digest('hex');
+        return bcrypt.hashSync(password, BCRYPT_SALT_ROUNDS);
     }
 
-    verifyPassword(password: string, hash: string): boolean {
-        return this.hashPassword(password) === hash;
+    isBcryptHash(hash: string): boolean {
+        return /^\$2[aby]\$\d{2}\$/.test(hash || '');
     }
 
     /**
-     * Checks if a new OTP can be sent.
-     * Returns { canSend: true } or { canSend: false, waitMs: number, waitLabel: string }
+     * Verifies password against bcryptjs hashes AND legacy unsalted SHA-256 hashes
+     * so existing staff accounts are never locked out during rollout.
      */
-    checkOtpRateLimit(lastSentAt: Date | null, resendCount: number): 
+    verifyPassword(password: string, hash: string): boolean {
+        if (!hash) return false;
+        if (this.isBcryptHash(hash)) {
+            return bcrypt.compareSync(password, hash);
+        }
+        const legacySha = crypto.createHash('sha256').update(password).digest('hex');
+        const a = Buffer.from(legacySha, 'utf8');
+        const b = Buffer.from(hash, 'utf8');
+        if (a.length !== b.length) return false;
+        return crypto.timingSafeEqual(a, b);
+    }
+
+    needsPasswordUpgrade(hash: string): boolean {
+        return Boolean(hash) && !this.isBcryptHash(hash);
+    }
+
+    /**
+     * Checks if a fresh OTP can be sent when an ACTIVE (non-expired) OTP already exists.
+     * Callers MUST only pass lastSentAt from a non-expired OTP so expired records never lock students out.
+     */
+    checkOtpRateLimit(lastSentAt: Date | null, resendCount: number):
         { canSend: true } | { canSend: false; waitMs: number; waitLabel: string } {
-        
+
         if (!lastSentAt) return { canSend: true };
 
         const elapsed = Date.now() - lastSentAt.getTime();
-
-        // For fresh (first) sends after rate limit window
-        if (resendCount === 0 && elapsed < OTP_RATE_LIMIT_MS) {
-            const waitMs = OTP_RATE_LIMIT_MS - elapsed;
-            return { canSend: false, waitMs, waitLabel: this.formatWait(waitMs) };
-        }
-
-        // Progressive backoff for resends
-        const backoffIndex = Math.min(resendCount, RESEND_BACKOFF_MS.length - 1);
+        const backoffIndex = Math.max(0, Math.min(resendCount, RESEND_BACKOFF_MS.length - 1));
         const required = RESEND_BACKOFF_MS[backoffIndex];
 
         if (elapsed < required) {

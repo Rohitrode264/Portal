@@ -4,8 +4,13 @@ import { Student } from '../models/Student.model';
 import { Otp } from '../models/Otp.model';
 import { Session } from '../models/Session.model';
 import { authService } from '../services/auth.service';
-import { whatsAppService } from '../services/whatsapp.service';
+import { normalizeWhatsAppPhone } from '../services/whatsapp.service';
+import { otpDeliveryService, logOtpEvent } from '../services/otpDelivery.service';
+import { OtpEvent } from '../models/OtpEvent.model';
 import { emailService } from '../services/email.service';
+
+// In-process guard prevents simultaneous double-taps from racing on deleteMany + create
+const inFlightLoginInit = new Set<string>();
 
 export class AuthController {
 
@@ -27,90 +32,166 @@ export class AuthController {
 
                 const student = await Student.findOne({ admissionNumber: cleanId });
                 if (!student) {
+                    logOtpEvent({
+                        identifier: cleanId,
+                        reason: 'NOT_FOUND',
+                        message: 'CP ID not found in students collection',
+                    });
                     res.status(404).json({ error: 'Student not found. Please check your CP ID.' });
-                    return; 
+                    return;
                 }
+                const studentName = `${student.firstName} ${student.lastName}`.trim();
                 if (student.status !== 'ACTIVE') {
+                    logOtpEvent({
+                        identifier: cleanId,
+                        studentName,
+                        reason: 'INACTIVE_STUDENT',
+                        message: `Account status is "${student.status}" (must be ACTIVE)`,
+                    });
                     res.status(403).json({ error: 'Your account is not active. Contact the institute.' });
                     return;
                 }
-                if (!student.whatsappNumber || !student.cetBucket || !['PCM', 'PCB'].includes(student.cetBucket)) {
-                    res.status(403).json({ error: 'Your account is not registered for the CET course or is missing WhatsApp details on the portal.' });
+                if (!student.cetBucket || !['PCM', 'PCB'].includes(student.cetBucket)) {
+                    logOtpEvent({
+                        identifier: cleanId,
+                        studentName,
+                        reason: 'MISSING_CET_BUCKET',
+                        message: `CET group missing or invalid ("${student.cetBucket || 'none'}")`,
+                    });
+                    res.status(403).json({ error: 'Your account is not registered for the CET course on the portal.' });
+                    return;
+                }
+
+                // Send strictly to the student's registered WhatsApp number (no alternate number fallback)
+                const phoneUsed = normalizeWhatsAppPhone(student.whatsappNumber);
+
+                if (!phoneUsed) {
+                    logOtpEvent({
+                        identifier: cleanId,
+                        studentName,
+                        phone: student.whatsappNumber || '',
+                        reason: 'MISSING_PHONE',
+                        message: student.whatsappNumber
+                            ? `Registered WhatsApp number is invalid: "${student.whatsappNumber}"`
+                            : 'Registered whatsappNumber is missing on student record',
+                    });
+                    res.status(403).json({ error: 'Your account is missing a valid registered WhatsApp number on the portal. Contact the institute.' });
                     return;
                 }
 
                 // Check if student is currently locked inside an active exam session
                 const lockedSession = await Session.findOne({ userId: cleanId, isExamLocked: true });
                 if (lockedSession) {
+                    logOtpEvent({
+                        identifier: cleanId,
+                        studentName,
+                        phone: phoneUsed,
+                        reason: 'EXAM_LOCKED',
+                        message: 'Blocked because session has isExamLocked=true (student active or stale lock)',
+                    });
                     res.status(403).json({
                         error: 'Access Denied: You are currently active inside an ongoing exam hall. OTP login is locked until the test concludes.'
                     });
                     return;
                 }
 
-                const whatsappNumber = student.whatsappNumber;
-
-                // OTP Rate Limiting — check existing OTP record
-                const existingOtp = await Otp.findOne({ identifier: cleanId }).sort({ createdAt: -1 });
-                const rateCheck = authService.checkOtpRateLimit(
-                    existingOtp?.lastSentAt ?? null,
-                    existingOtp?.resendCount ?? 0
-                );
-
-                if (!rateCheck.canSend) {
-                    if (existingOtp && existingOtp.expiresAt > new Date()) {
-                        res.json({
-                            nextStep: 'OTP',
-                            message: `An active OTP was already sent to your WhatsApp (${rateCheck.waitLabel} remaining). Please enter it below.`,
-                            name: `${student.firstName} ${student.lastName}`,
-                            role: 'STUDENT',
-                            alreadySent: true
-                        });
-                        return;
-                    }
-                    res.status(429).json({
-                        error: `OTP already sent. Please wait ${rateCheck.waitLabel} before requesting again.`,
-                        waitMs: rateCheck.waitMs
-                    });
-                    return;
-                }
-                    
-                const otpCode = authService.generateOtp();
-                const expiresAt = new Date(Date.now() + 5 * 60_000); // 5 minutes
-                const newResendCount = existingOtp ? existingOtp.resendCount + 1 : 0;
-
-                // Delete any old OTPs and create fresh one
-                await Otp.deleteMany({ identifier: cleanId });
-                await Otp.create({
+                // Cooldown check ONLY against ACTIVE (non-expired) OTPs so expired docs never deadlock students
+                const now = new Date();
+                const existingOtp = await Otp.findOne({
                     identifier: cleanId,
-                    otp: otpCode,
-                    expiresAt,
-                    lastSentAt: new Date(),
-                    resendCount: newResendCount,
-                });
-                
-                const sent = await whatsAppService.sendOtp(whatsappNumber, otpCode);
-                
-                if (!sent) {
-                    console.warn(`[WhatsApp] Failed to send OTP to ${whatsappNumber} for ${cleanId}. Keeping OTP record for admin lookup.`);
+                    expiresAt: { $gt: now },
+                }).sort({ createdAt: -1 });
+
+                if (existingOtp) {
+                    const lastMs = (existingOtp.lastSentAt ?? existingOtp.createdAt).getTime();
+                    const isFailed = existingOtp.deliveryStatus === 'FAILED';
+                    // If the previous WhatsApp send already FAILED, allow fast retry after just 5s
+                    if (isFailed) {
+                        const elapsedSinceFail = Date.now() - lastMs;
+                        if (elapsedSinceFail < 5_000) {
+                            res.json({
+                                nextStep: 'OTP',
+                                message: `Previous WhatsApp send failed — you can retry in ${Math.ceil((5_000 - elapsedSinceFail) / 1000)}s.`,
+                                name: studentName,
+                                role: 'STUDENT',
+                                alreadySent: true,
+                                resendWaitSeconds: Math.ceil((5_000 - elapsedSinceFail) / 1000),
+                                deliveryStatus: 'FAILED',
+                                deliveryWarning: true,
+                            });
+                            return;
+                        }
+                    } else {
+                        const rateCheck = authService.checkOtpRateLimit(
+                            existingOtp.lastSentAt ?? existingOtp.createdAt,
+                            existingOtp.resendCount ?? 0
+                        );
+                        if (!rateCheck.canSend) {
+                            const waitSecs = Math.ceil(rateCheck.waitMs / 1000);
+                            res.json({
+                                nextStep: 'OTP',
+                                message: `An active OTP is already on its way to WhatsApp ending in ${phoneUsed.slice(-4)}. Please enter it or retry in ${rateCheck.waitLabel}.`,
+                                name: studentName,
+                                role: 'STUDENT',
+                                alreadySent: true,
+                                resendWaitSeconds: waitSecs,
+                                deliveryStatus: existingOtp.deliveryStatus || 'SENT',
+                                deliveryWarning: false,
+                            });
+                            return;
+                        }
+                    }
+                }
+
+                // Prevent double-tap race from creating two competing OTPs in parallel
+                if (inFlightLoginInit.has(cleanId)) {
                     res.json({
                         nextStep: 'OTP',
-                        message: `WhatsApp OTP delivery may be delayed. If not received, please check with your institute administrator.`,
-                        name: `${student.firstName} ${student.lastName}`,
+                        message: `Generating and sending your OTP to WhatsApp ending in ${phoneUsed.slice(-4)}...`,
+                        name: studentName,
                         role: 'STUDENT',
-                        deliveryWarning: true
+                        alreadySent: true,
+                        resendWaitSeconds: 45,
                     });
                     return;
                 }
 
-                const maskedNumber = whatsappNumber.slice(0, 4) + 'XXXXXX';
-                res.json({
-                    nextStep: 'OTP',
-                    message: `OTP sent to your WhatsApp ending in ${whatsappNumber.slice(-4)}.`,
-                    name: `${student.firstName} ${student.lastName}`,
-                    role: 'STUDENT'
-                });
-                return;
+                inFlightLoginInit.add(cleanId);
+                try {
+                    const otpCode = authService.generateOtp();
+                    const expiresAt = new Date(Date.now() + 5 * 60_000); // 5 minutes
+                    const newResendCount = existingOtp ? (existingOtp.resendCount || 0) + 1 : 0;
+
+                    await Otp.deleteMany({ identifier: cleanId });
+                    const createdOtp = await Otp.create({
+                        identifier: cleanId,
+                        otp: otpCode,
+                        expiresAt,
+                        lastSentAt: now,
+                        resendCount: newResendCount,
+                        attempts: 0,
+                        deliveryStatus: 'QUEUED',
+                        deliveryChannel: 'WHATSAPP',
+                        phoneUsed,
+                        deliveryAttempts: 0,
+                        nextRetryAt: now,
+                    });
+
+                    // Decoupled MongoDB outbox delivery: instant HTTP response, smooth concurrency & auto-retries!
+                    otpDeliveryService.kickOtp(createdOtp._id.toString());
+
+                    res.json({
+                        nextStep: 'OTP',
+                        message: `OTP is being sent to your WhatsApp ending in ${phoneUsed.slice(-4)}.`,
+                        name: studentName,
+                        role: 'STUDENT',
+                        resendWaitSeconds: 45,
+                        deliveryStatus: 'QUEUED',
+                    });
+                    return;
+                } finally {
+                    inFlightLoginInit.delete(cleanId);
+                }
             }
 
             // ── Teacher / Admin flow (password) ──
@@ -139,6 +220,14 @@ export class AuthController {
 
         } catch (error: any) {
             console.error('Login Init Error:', error);
+            const rawId = String(req.body?.identifier || '').trim().toUpperCase();
+            if (rawId) {
+                logOtpEvent({
+                    identifier: rawId,
+                    reason: 'INTERNAL_ERROR',
+                    message: error?.message || 'Internal server error during login-init',
+                });
+            }
             res.status(500).json({ error: error.message || 'Internal server error' });
         }
     }
@@ -165,12 +254,30 @@ export class AuthController {
 
                 const otpRecord = await Otp.findOne({
                     identifier: cleanId,
-                    otp: otp.trim(),
                     expiresAt: { $gt: new Date() }
-                });
+                }).sort({ createdAt: -1 });
 
                 if (!otpRecord) {
                     res.status(401).json({ error: 'Invalid or expired OTP. Please try again.' });
+                    return;
+                }
+
+                const attempts = otpRecord.attempts ?? 0;
+                if (attempts >= 5) {
+                    await Otp.deleteOne({ _id: otpRecord._id });
+                    res.status(429).json({ error: 'Too many invalid OTP attempts. Please request a new OTP.' });
+                    return;
+                }
+
+                if (otpRecord.otp !== otp.trim()) {
+                    const nextAttempts = attempts + 1;
+                    if (nextAttempts >= 5) {
+                        await Otp.deleteOne({ _id: otpRecord._id });
+                        res.status(429).json({ error: 'Too many invalid OTP attempts. OTP invalidated — please request a new one.' });
+                    } else {
+                        await Otp.updateOne({ _id: otpRecord._id }, { $inc: { attempts: 1 } });
+                        res.status(401).json({ error: `Invalid OTP. ${5 - nextAttempts} attempt(s) remaining.` });
+                    }
                     return;
                 }
 
@@ -182,18 +289,38 @@ export class AuthController {
                     res.status(404).json({ error: 'Student not found' });
                     return;
                 }
+                if (student.status !== 'ACTIVE') {
+                    res.status(403).json({ error: 'Your account is not active. Contact the institute.' });
+                    return;
+                }
                 if (!student.whatsappNumber || !student.cetBucket || !['PCM', 'PCB'].includes(student.cetBucket)) {
                     res.status(403).json({ error: 'Your account is not registered for the CET course or is missing WhatsApp details on the portal.' });
+                    return;
+                }
+
+                // Block redeeming a pre-issued OTP on another device while locked inside an active exam
+                const lockedSession = await Session.findOne({ userId: cleanId, isExamLocked: true });
+                if (lockedSession) {
+                    res.status(403).json({
+                        error: 'Access Denied: You are currently locked inside an active exam session. Contact the exam coordinator.'
+                    });
                     return;
                 }
 
                 const sessionId = authService.generateSessionId();
                 const accessToken = authService.generateAccessToken({ userId: cleanId, role: 'STUDENT', sessionId });
                 const refreshToken = authService.generateRefreshToken({ userId: cleanId, role: 'STUDENT' });
+                const refreshTokenHash = authService.hashToken(refreshToken);
 
-                // Single session: delete old, create new
+                // Single session: delete old, create new with hashed refresh token
                 await Session.deleteMany({ userId: cleanId });
-                await Session.create({ userId: cleanId, role: 'STUDENT', sessionId, lastSeen: new Date() });
+                await Session.create({
+                    userId: cleanId,
+                    role: 'STUDENT',
+                    sessionId,
+                    refreshTokenHash,
+                    lastSeen: new Date()
+                });
 
                 res.json({
                     message: 'Login successful',
@@ -237,10 +364,14 @@ export class AuthController {
 
             // Single session: delete old, create new
             await Session.deleteMany({ userId: user.cpId });
-            await Session.create({ userId: user.cpId, role: user.role, sessionId, lastSeen: new Date() });
+            await Session.create({ userId: user.cpId, role: user.role, sessionId, refreshTokenHash: hashedRefresh, lastSeen: new Date() });
 
-            // Store hashed refresh token
-            await User.updateOne({ cpId: user.cpId }, { refreshToken: hashedRefresh });
+            // Store hashed refresh token & transparently upgrade legacy SHA-256 password hash to bcryptjs
+            const userUpdate: any = { refreshToken: hashedRefresh };
+            if (authService.needsPasswordUpgrade(user.password)) {
+                userUpdate.password = authService.hashPassword(password);
+            }
+            await User.updateOne({ cpId: user.cpId }, userUpdate);
 
             res.json({
                 message: 'Login successful',
@@ -280,20 +411,6 @@ export class AuthController {
                 return;
             }
 
-            // For teachers/admins: validate stored refresh token
-            if (payload.role !== 'STUDENT') {
-                const user = await User.findOne({ cpId: payload.userId });
-                if (!user || !user.refreshToken) {
-                    res.status(401).json({ error: 'Session not found. Please log in again.' });
-                    return;
-                }
-                const hashedIncoming = authService.hashToken(refreshToken);
-                if (hashedIncoming !== user.refreshToken) {
-                    res.status(401).json({ error: 'Token mismatch. Please log in again.' });
-                    return;
-                }
-            }
-
             // Validate session still exists
             const session = await Session.findOne({ userId: payload.userId });
             if (!session) {
@@ -301,17 +418,54 @@ export class AuthController {
                 return;
             }
 
-            // Issue new access token with existing sessionId
+            const hashedIncoming = authService.hashToken(refreshToken);
+
+            // For teachers/admins: validate stored refresh token
+            if (payload.role !== 'STUDENT') {
+                const user = await User.findOne({ cpId: payload.userId });
+                if (!user || !user.refreshToken) {
+                    res.status(401).json({ error: 'Session not found. Please log in again.' });
+                    return;
+                }
+                if (hashedIncoming !== user.refreshToken) {
+                    res.status(401).json({ error: 'Token mismatch. Please log in again.' });
+                    return;
+                }
+            } else {
+                // For students: enforce hashed refresh-token binding & rotation (blocks shared proxy tokens)
+                if (session.refreshTokenHash) {
+                    if (hashedIncoming !== session.refreshTokenHash) {
+                        res.status(401).json({ error: 'SESSION_TERMINATED', message: 'Refresh token mismatch. Please log in again.' });
+                        return;
+                    }
+                } else if (session.isExamLocked) {
+                    // Reject unhashed pre-deploy tokens during an active locked exam
+                    res.status(401).json({ error: 'Session verification required. Contact the exam coordinator.' });
+                    return;
+                }
+            }
+
+            // Issue new access token + rotated refresh token bound to the current sessionId
             const newAccessToken = authService.generateAccessToken({
                 userId: payload.userId,
                 role: payload.role,
                 sessionId: session.sessionId
             });
+            const newRefreshToken = authService.generateRefreshToken({
+                userId: payload.userId,
+                role: payload.role,
+            });
+            const newRefreshHash = authService.hashToken(newRefreshToken);
 
-            // Update lastSeen
-            await Session.updateOne({ userId: payload.userId }, { lastSeen: new Date() });
+            if (payload.role !== 'STUDENT') {
+                await User.updateOne({ cpId: payload.userId }, { refreshToken: newRefreshHash });
+            }
+            await Session.updateOne(
+                { _id: session._id },
+                { lastSeen: new Date(), refreshTokenHash: newRefreshHash }
+            );
 
-            res.json({ accessToken: newAccessToken });
+            res.json({ accessToken: newAccessToken, refreshToken: newRefreshToken });
 
         } catch (error: any) {
             console.error('Refresh Error:', error);
@@ -325,7 +479,18 @@ export class AuthController {
     async logout(req: Request, res: Response): Promise<void> {
         try {
             const userId = (req as any).user?.userId;
+            const role = (req as any).user?.role;
             if (userId) {
+                // Prevent students from clearing an active exam lock via logout
+                if (role === 'STUDENT') {
+                    const locked = await Session.findOne({ userId, isExamLocked: true });
+                    if (locked) {
+                        res.status(403).json({
+                            error: 'Logout is disabled while your exam session is active. Submit your exam or contact the coordinator.'
+                        });
+                        return;
+                    }
+                }
                 await Session.deleteMany({ userId });
                 await User.updateOne({ cpId: userId }, { $unset: { refreshToken: 1 } });
             }
@@ -421,12 +586,30 @@ export class AuthController {
 
             const otpRecord = await Otp.findOne({
                 identifier: cpId.trim().toUpperCase(),
-                otp: otp.trim(),
                 expiresAt: { $gt: new Date() }
-            });
+            }).sort({ createdAt: -1 });
 
             if (!otpRecord) {
                 res.status(401).json({ error: 'Invalid or expired verification code. Please check and try again.' });
+                return;
+            }
+
+            const attempts = otpRecord.attempts ?? 0;
+            if (attempts >= 5) {
+                await Otp.deleteOne({ _id: otpRecord._id });
+                res.status(429).json({ error: 'Too many invalid attempts. Please request a new verification code.' });
+                return;
+            }
+
+            if (otpRecord.otp !== otp.trim()) {
+                const nextAttempts = attempts + 1;
+                if (nextAttempts >= 5) {
+                    await Otp.deleteOne({ _id: otpRecord._id });
+                    res.status(429).json({ error: 'Too many invalid attempts. Code invalidated — please request a new one.' });
+                } else {
+                    await Otp.updateOne({ _id: otpRecord._id }, { $inc: { attempts: 1 } });
+                    res.status(401).json({ error: `Invalid verification code. ${5 - nextAttempts} attempt(s) remaining.` });
+                }
                 return;
             }
 
@@ -490,6 +673,12 @@ export class AuthController {
                     lastSentAt: otp.lastSentAt,
                     resendCount: otp.resendCount,
                     createdAt: otp.createdAt,
+                    deliveryStatus: otp.deliveryStatus || 'SENT',
+                    deliveryChannel: otp.deliveryChannel || 'WHATSAPP',
+                    phoneUsed: otp.phoneUsed || (student ? student.whatsappNumber || '' : ''),
+                    deliveryAttempts: otp.deliveryAttempts ?? 0,
+                    lastDeliveryError: otp.lastDeliveryError,
+                    deliveredAt: otp.deliveredAt,
                     name: student ? `${student.firstName} ${student.lastName}` : (user ? user.name : 'Unknown User'),
                     phone: student ? (student.whatsappNumber || student.phone) : '',
                     role: student ? 'STUDENT' : (user ? user.role : 'UNKNOWN'),
@@ -526,6 +715,12 @@ export class AuthController {
                             lastSentAt: otp.lastSentAt,
                             resendCount: otp.resendCount,
                             createdAt: otp.createdAt,
+                            deliveryStatus: otp.deliveryStatus || 'SENT',
+                            deliveryChannel: otp.deliveryChannel || 'WHATSAPP',
+                            phoneUsed: otp.phoneUsed || (s ? s.whatsappNumber || '' : ''),
+                            deliveryAttempts: otp.deliveryAttempts ?? 0,
+                            lastDeliveryError: otp.lastDeliveryError,
+                            deliveredAt: otp.deliveredAt,
                             name: s ? `${s.firstName} ${s.lastName}` : 'Unknown Student',
                             phone: s ? (s.whatsappNumber || s.phone) : '',
                             role: 'STUDENT',
@@ -568,6 +763,7 @@ export class AuthController {
 
             const otpCode = authService.generateOtp();
             const expiresAt = new Date(Date.now() + 10 * 60_000); // 10 minutes for admin generated
+            const phoneUsed = normalizeWhatsAppPhone(student.whatsappNumber) || undefined;
 
             await Otp.deleteMany({ identifier: student.admissionNumber });
             const newOtp = await Otp.create({
@@ -576,13 +772,17 @@ export class AuthController {
                 expiresAt,
                 lastSentAt: new Date(),
                 resendCount: 0,
+                attempts: 0,
+                deliveryStatus: phoneUsed ? 'QUEUED' : 'FAILED',
+                deliveryChannel: phoneUsed ? 'WHATSAPP' : 'ADMIN',
+                phoneUsed,
+                deliveryAttempts: 0,
+                nextRetryAt: new Date(),
+                lastDeliveryError: phoneUsed ? undefined : 'No valid registered WhatsApp number on student record',
             });
 
-            // Optionally attempt WhatsApp send if number is present
-            if (student.whatsappNumber) {
-                whatsAppService.sendOtp(student.whatsappNumber, otpCode).catch(err => {
-                    console.warn(`[WhatsApp] Admin-generated OTP WhatsApp attempt failed:`, err);
-                });
+            if (phoneUsed) {
+                otpDeliveryService.kickOtp(newOtp._id.toString());
             }
 
             res.json({
@@ -593,6 +793,9 @@ export class AuthController {
                     otp: otpCode,
                     expiresAt,
                     createdAt: newOtp.createdAt,
+                    deliveryStatus: newOtp.deliveryStatus,
+                    deliveryChannel: newOtp.deliveryChannel,
+                    phoneUsed,
                     name: `${student.firstName} ${student.lastName}`,
                     phone: student.whatsappNumber || student.phone,
                     role: 'STUDENT',
@@ -616,6 +819,105 @@ export class AuthController {
         } catch (error: any) {
             res.status(500).json({ error: 'Failed to invalidate OTP' });
         }
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Admin: Re-queue WhatsApp delivery for an active OTP (registered WhatsApp number only)
+    // ─────────────────────────────────────────────────────────────
+    async retryOtpDelivery(req: Request, res: Response): Promise<void> {
+        try {
+            const { id } = req.params;
+
+            const otpDoc = await Otp.findById(id);
+            if (!otpDoc) {
+                res.status(404).json({ error: 'OTP record not found or expired' });
+                return;
+            }
+            if (otpDoc.expiresAt <= new Date()) {
+                res.status(400).json({ error: 'OTP has already expired. Generate a fresh OTP instead.' });
+                return;
+            }
+
+            const student = await Student.findOne({ admissionNumber: otpDoc.identifier }).lean();
+            const targetPhone = normalizeWhatsAppPhone(student?.whatsappNumber) || otpDoc.phoneUsed;
+            if (!targetPhone) {
+                res.status(400).json({ error: 'No valid registered WhatsApp number found for this student.' });
+                return;
+            }
+
+            await Otp.updateOne(
+                { _id: otpDoc._id },
+                {
+                    $set: {
+                        phoneUsed: targetPhone,
+                        deliveryChannel: 'WHATSAPP',
+                        deliveryStatus: 'QUEUED',
+                        deliveryAttempts: 0,
+                        nextRetryAt: new Date(),
+                        lastDeliveryError: undefined,
+                    },
+                }
+            );
+
+            otpDeliveryService.kickOtp(otpDoc._id.toString());
+            res.json({ message: `OTP re-queued for WhatsApp delivery to ${targetPhone}.` });
+        } catch (error: any) {
+            console.error('retryOtpDelivery Error:', error);
+            res.status(500).json({ error: 'Failed to retry OTP delivery' });
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Admin: Recent blocked / failed OTP login events (last 24h)
+    // ─────────────────────────────────────────────────────────────
+    async getOtpEvents(_req: Request, res: Response): Promise<void> {
+        try {
+            const events = await OtpEvent.find({ expiresAt: { $gt: new Date() } })
+                .sort({ createdAt: -1 })
+                .limit(50)
+                .lean();
+            res.json({ events });
+        } catch (error: any) {
+            console.error('getOtpEvents Error:', error);
+            res.status(500).json({ error: 'Failed to load OTP events' });
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Meta WhatsApp Webhook Verification (GET)
+    // ─────────────────────────────────────────────────────────────
+    verifyWhatsAppWebhook(req: Request, res: Response): void {
+        const mode = req.query['hub.mode'];
+        const token = req.query['hub.verify_token'];
+        const challenge = req.query['hub.challenge'];
+        const expectedToken = (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
+
+        if (!expectedToken) {
+            res.status(503).send('WHATSAPP_WEBHOOK_VERIFY_TOKEN not configured');
+            return;
+        }
+        if (mode === 'subscribe' && token === expectedToken) {
+            res.status(200).send(String(challenge || ''));
+            return;
+        }
+        res.sendStatus(403);
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Meta WhatsApp Delivery Status Webhook (POST)
+    // ─────────────────────────────────────────────────────────────
+    async receiveWhatsAppWebhook(req: Request, res: Response): Promise<void> {
+        const sig = req.header('x-hub-signature-256');
+        const rawBody = (req as any).rawBody as Buffer | undefined;
+        if (!otpDeliveryService.verifyMetaSignature(rawBody, sig)) {
+            res.sendStatus(403);
+            return;
+        }
+        // Always acknowledge Meta quickly (within 5s) before async DB update
+        res.sendStatus(200);
+        otpDeliveryService.handleMetaWebhook(req.body).catch((err) => {
+            console.error('[WhatsApp Webhook] Processing error:', err?.message || err);
+        });
     }
 }
 

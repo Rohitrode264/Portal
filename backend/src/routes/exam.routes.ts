@@ -39,6 +39,8 @@ router.patch('/:id/archive', requireRole(['ADMIN']), (req, res) => examControlle
 
 // 7. Results & Publishing (Admin, Teacher, Assistant)
 router.get('/:id/results', requireRole(['ADMIN', 'TEACHER', 'ASSISTANT']), (req, res) => examController.getExamResults(req, res));
+// Classroom Discussion Analytics — strictly ADMIN & TEACHER only (never STUDENT or ASSISTANT)
+router.get('/:id/discussion-analytics', requireRole(['ADMIN', 'TEACHER']), (req, res) => examController.getDiscussionAnalytics(req, res));
 router.post('/:id/publish-result', requireRole(['ADMIN']), (req, res) => examController.publishResult(req, res));
 
 export default router;

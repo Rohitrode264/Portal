@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import DOMPurify from 'dompurify';
 import 'katex/dist/katex.min.css';
 import 'react-quill-new/dist/quill.snow.css';
 import { X } from 'lucide-react';
@@ -13,7 +14,13 @@ interface RichTextDisplayProps {
 export const RichTextDisplay: React.FC<RichTextDisplayProps> = React.memo(({ html, className = '' }) => {
   const [expandedImage, setExpandedImage] = useState<string | null>(null);
 
-  const renderedHtml = useMemo(() => renderRichMathHtml(html), [html]);
+  // Sanitize untrusted HTML BEFORE KaTeX renders MathML/SVG so KaTeX output remains intact
+  const renderedHtml = useMemo(() => {
+    const clean = DOMPurify.sanitize(html || '', {
+      ADD_ATTR: ['data-value', 'target', 'rel', 'class'],
+    });
+    return renderRichMathHtml(clean);
+  }, [html]);
 
   const handleClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement;

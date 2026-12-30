@@ -27,8 +27,14 @@ describe('LiveExamController Authorization', () => {
     };
     jest.clearAllMocks();
     
-    // Mock Session updateMany since it's used internally
+    // Mock Session & ExamSession query helpers
     (Session.updateMany as any).mockResolvedValue({});
+    (Session.findOne as any).mockReturnValue({
+      select: jest.fn<() => Promise<any>>().mockResolvedValue({ sessionId: 'sess-123' }),
+    });
+    (Session.find as any).mockReturnValue({
+      select: jest.fn<() => Promise<any>>().mockResolvedValue([]),
+    });
   });
 
   describe('markAttendance', () => {
@@ -90,7 +96,9 @@ describe('LiveExamController Authorization', () => {
       
       const updateManyMock = (jest.fn() as any).mockResolvedValue({ modifiedCount: 2 });
       (ExamSession.updateMany as any) = updateManyMock;
-      (ExamSession.find as any).mockResolvedValue([]);
+      (ExamSession.find as any)
+        .mockReturnValueOnce({ select: jest.fn<() => Promise<any>>().mockResolvedValue([]) })
+        .mockResolvedValueOnce([]);
       (Exam.findByIdAndUpdate as any).mockResolvedValue({});
 
       await liveExamController.releaseAllPresent(req, res);
@@ -114,7 +122,9 @@ describe('LiveExamController Authorization', () => {
       
       const updateManyMock = (jest.fn() as any).mockResolvedValue({ modifiedCount: 5 });
       (ExamSession.updateMany as any) = updateManyMock;
-      (ExamSession.find as any).mockResolvedValue([]);
+      (ExamSession.find as any)
+        .mockReturnValueOnce({ select: jest.fn<() => Promise<any>>().mockResolvedValue([]) })
+        .mockResolvedValueOnce([]);
       (Exam.findByIdAndUpdate as any).mockResolvedValue({});
 
       await liveExamController.releaseAllPresent(req, res);

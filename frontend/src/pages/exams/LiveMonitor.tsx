@@ -3,11 +3,16 @@ import { useState, useEffect } from 'react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { api } from '../../lib/api';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Users, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, Users, AlertTriangle, CheckCircle2, ShieldAlert, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
+
+type TabSwitchLogItem = {
+  switchedAt: string;
+  reason?: string;
+};
 
 type RosterItem = {
   studentCpId: string;
@@ -18,6 +23,16 @@ type RosterItem = {
   startedAt?: string;
   submittedAt?: string;
   tabSwitchCount: number;
+  totalViolations?: number;
+  maxTabSwitches?: number;
+  resumeCount?: number;
+  offlineGapsCount?: number;
+  maxOfflineGapSec?: number;
+  ipChangeCount?: number;
+  alternatingIpAlert?: boolean;
+  userAgentChanged?: boolean;
+  rapidAnswerBurst?: number;
+  tabSwitchLog?: TabSwitchLogItem[];
   heartbeatLastSeen?: string;
   hasGrievance?: boolean;
 };
@@ -38,10 +53,14 @@ export function LiveMonitor() {
   const [loading, setLoading] = useState(true);
   const [studentIdInput, setStudentIdInput] = useState('');
   const [rosterSearch, setRosterSearch] = useState('');
+  const [examMaxStrikes, setExamMaxStrikes] = useState(3);
+  const [selectedLogStudent, setSelectedLogStudent] = useState<RosterItem | null>(null);
 
   useEffect(() => {
     fetchData();
-    const interval = setInterval(fetchData, 5000);
+    const interval = setInterval(() => {
+      if (!document.hidden) fetchData();
+    }, 7000);
     return () => clearInterval(interval);
   }, [id]);
 
@@ -50,9 +69,11 @@ export function LiveMonitor() {
       if (!exam) {
         const examRes = await api.get(`/exams/${id}`);
         setExam(examRes.data.exam);
+        if (examRes.data.exam?.maxTabSwitches) setExamMaxStrikes(examRes.data.exam.maxTabSwitches);
       }
       const sessionRes = await api.get(`/live-exams/${id}/status`);
       setRoster(sessionRes.data.roster || []);
+      if (sessionRes.data.maxTabSwitches) setExamMaxStrikes(sessionRes.data.maxTabSwitches);
       setLoading(false);
     } catch {
       console.error('Failed to load monitor data');
@@ -111,7 +132,7 @@ export function LiveMonitor() {
 
   const isOnline = (lastSeen?: string) => {
     if (!lastSeen) return false;
-    return new Date().getTime() - new Date(lastSeen).getTime() < 15000;
+    return new Date().getTime() - new Date(lastSeen).getTime() < 42000; // Matches 20s±3s heartbeat
   };
 
   const handleResumeExam = async (studentCpId: string) => {
@@ -310,60 +331,115 @@ export function LiveMonitor() {
                         .map(s => {
                         const online = isOnline(s.heartbeatLastSeen);
                         const st = STATUS_BADGE[s.status] || STATUS_BADGE.ABSENT;
-                        const creditsLeft = Math.max(0, 5 - s.tabSwitchCount);
+                        const maxS = s.maxTabSwitches || examMaxStrikes || 3;
+                        const creditsLeft = Math.max(0, maxS - s.tabSwitchCount);
+                        const hasForensicFlag = Boolean(
+                          s.alternatingIpAlert ||
+                          s.userAgentChanged ||
+                          (s.rapidAnswerBurst ?? 0) >= 15 ||
+                          (s.offlineGapsCount ?? 0) > 0 ||
+                          (s.totalViolations ?? 0) > 0
+                        );
                         
                         return (
                           <tr
                             key={s.studentCpId}
-                            className={`transition-colors ${s.status === 'ABSENT' && online ? 'bg-amber-50/40' : 'hover:bg-gray-50/60'}`}
+                            className={`transition-colors ${
+                              s.alternatingIpAlert || s.userAgentChanged
+                                ? 'bg-error-container/30'
+                                : s.status === 'ABSENT' && online
+                                ? 'bg-warning-container/25'
+                                : 'hover:bg-surface-container/50'
+                            }`}
                           >
                             <td className="px-4 py-3">
                               <div className="flex items-center gap-3">
                                 <div className={[
                                   'w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0',
                                   s.status === 'SUBMITTED' || s.status === 'AUTO_SUBMITTED'
-                                    ? 'bg-gray-100 text-gray-400'
+                                    ? 'bg-surface-container text-on-surface-variant'
                                     : s.status === 'IN_PROGRESS'
-                                    ? 'bg-blue-50 text-blue-600'
+                                    ? 'bg-primary-container text-on-primary-container'
                                     : s.status === 'ABSENT' && online
-                                    ? 'bg-amber-100 text-amber-700'
-                                    : 'bg-gray-100 text-gray-400',
+                                    ? 'bg-warning-container text-on-warning-container'
+                                    : 'bg-surface-container text-on-surface-variant',
                                 ].join(' ')}>
                                   {s.studentCpId.slice(-3)}
                                 </div>
-                                <div>
-                                  <p className="text-[13px] font-semibold text-gray-900">{s.name}</p>
-                                  <span className="text-[11px] text-gray-400 font-mono">{s.studentCpId}</span>
+                                <div className="min-w-0">
+                                  <p className="text-[13px] font-semibold text-on-surface truncate">{s.name}</p>
+                                  <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                    <span className="text-[11px] text-on-surface-variant font-mono">{s.studentCpId}</span>
+                                    {s.alternatingIpAlert && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-error-container text-error">
+                                        Proxy IP
+                                      </span>
+                                    )}
+                                    {s.userAgentChanged && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-error-container text-error">
+                                        Device Changed
+                                      </span>
+                                    )}
+                                    {(s.rapidAnswerBurst ?? 0) >= 15 && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-warning-container text-on-warning-container">
+                                        Burst ({s.rapidAnswerBurst}/min)
+                                      </span>
+                                    )}
+                                    {(s.offlineGapsCount ?? 0) > 0 && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-warning-container text-on-warning-container">
+                                        {s.offlineGapsCount} gap{s.offlineGapsCount === 1 ? '' : 's'} ({s.maxOfflineGapSec}s)
+                                      </span>
+                                    )}
+                                    {(s.resumeCount ?? 0) > 0 && (
+                                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-surface-container text-on-surface-variant">
+                                        Resumed {s.resumeCount}×
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             </td>
                             <td className="px-4 py-3">
                               <div className="flex items-center gap-1.5">
                                 {s.status === 'ABSENT' && online ? (
-                                  <span className="text-[11px] text-amber-500 font-medium">waiting</span>
+                                  <span className="text-[11px] text-warning font-medium">waiting</span>
                                 ) : s.status === 'IN_PROGRESS' ? (
-                                  <span className={['text-[11px] font-medium', online ? 'text-emerald-500' : 'text-amber-500'].join(' ')}>
+                                  <span className={['text-[11px] font-medium', online ? 'text-emerald-500' : 'text-warning'].join(' ')}>
                                     {online ? 'online' : 'offline'}
                                   </span>
                                 ) : null}
                                 {s.status === 'SUBMITTED' && <CheckCircle2 size={16} className="text-emerald-500 inline mr-1" />}
-                                {s.status === 'AUTO_SUBMITTED' && <AlertTriangle size={16} className="text-red-400 inline mr-1" />}
+                                {s.status === 'AUTO_SUBMITTED' && <AlertTriangle size={16} className="text-error inline mr-1" />}
                                 {(s.status === 'PRESENT' || s.status === 'IN_PROGRESS') && (
                                   <Badge variant={st.variant} size="sm">{st.label}</Badge>
                                 )}
                               </div>
                             </td>
                             <td className="px-4 py-3 text-center">
-                              <div className="flex justify-center">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedLogStudent(s)}
+                                title="View violation & forensic log"
+                                className="inline-flex flex-col items-center gap-0.5 cursor-pointer"
+                              >
                                 <span className={`px-2.5 py-1 rounded-md text-[11px] font-bold font-mono border ${
-                                  creditsLeft >= 4 ? 'bg-emerald-50 text-emerald-700 border-emerald-100' :
-                                  creditsLeft >= 2 ? 'bg-amber-50 text-amber-700 border-amber-100' :
-                                  creditsLeft === 1 ? 'bg-orange-50 text-orange-700 border-orange-100' :
-                                  'bg-red-50 text-red-600 border-red-200 animate-pulse'
+                                  creditsLeft >= Math.max(2, maxS - 1) ? 'bg-tertiary-container/50 text-on-tertiary-container border-emerald-500/30' :
+                                  creditsLeft >= 1 ? 'bg-warning-container/60 text-on-warning-container border-amber-500/35' :
+                                  'bg-error-container text-error border-error/40 animate-pulse'
                                 }`}>
-                                  {creditsLeft} / 5
+                                  {creditsLeft} / {maxS}
                                 </span>
-                              </div>
+                                {(s.totalViolations ?? 0) > s.tabSwitchCount && (
+                                  <span className="text-[10px] font-mono text-error font-semibold">
+                                    Total: {s.totalViolations}
+                                  </span>
+                                )}
+                                {hasForensicFlag && (
+                                  <span className="text-[9.5px] font-semibold text-on-surface-variant underline">
+                                    View Log
+                                  </span>
+                                )}
+                              </button>
                             </td>
                             <td className="px-4 py-3 text-right">
                               {s.status === 'ABSENT' ? (
@@ -417,6 +493,90 @@ export function LiveMonitor() {
           </div>
         </div>
       </div>
+
+      {/* Violation & Forensics Log Modal */}
+      {selectedLogStudent && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setSelectedLogStudent(null)}
+        >
+          <div
+            className="card w-full max-w-md p-5 space-y-4 max-h-[85vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldAlert size={18} className="text-error shrink-0" />
+                <div>
+                  <h3 className="text-[15px] font-bold text-on-surface">{selectedLogStudent.name}</h3>
+                  <p className="text-[11px] font-mono text-on-surface-variant">{selectedLogStudent.studentCpId}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedLogStudent(null)}
+                className="w-8 h-8 rounded-full hover:bg-surface-container flex items-center justify-center text-on-surface-variant cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded-xl bg-surface-container-low p-2.5 border border-outline-variant/60">
+                <p className="text-[10px] uppercase font-bold text-on-surface-variant">Total Strikes</p>
+                <p className="text-base font-extrabold font-mono text-on-surface mt-0.5">
+                  {selectedLogStudent.totalViolations ?? selectedLogStudent.tabSwitchCount}
+                </p>
+              </div>
+              <div className="rounded-xl bg-surface-container-low p-2.5 border border-outline-variant/60">
+                <p className="text-[10px] uppercase font-bold text-on-surface-variant">Offline Gaps</p>
+                <p className="text-base font-extrabold font-mono text-on-surface mt-0.5">
+                  {selectedLogStudent.offlineGapsCount ?? 0}
+                  {(selectedLogStudent.maxOfflineGapSec ?? 0) > 0 && ` (${selectedLogStudent.maxOfflineGapSec}s max)`}
+                </p>
+              </div>
+              <div className="rounded-xl bg-surface-container-low p-2.5 border border-outline-variant/60">
+                <p className="text-[10px] uppercase font-bold text-on-surface-variant">IP Changes</p>
+                <p className={`text-base font-extrabold font-mono mt-0.5 ${selectedLogStudent.alternatingIpAlert ? 'text-error' : 'text-on-surface'}`}>
+                  {selectedLogStudent.ipChangeCount ?? 0}
+                  {selectedLogStudent.alternatingIpAlert ? ' (Proxy!)' : ''}
+                </p>
+              </div>
+              <div className="rounded-xl bg-surface-container-low p-2.5 border border-outline-variant/60">
+                <p className="text-[10px] uppercase font-bold text-on-surface-variant">Rapid Burst</p>
+                <p className="text-base font-extrabold font-mono text-on-surface mt-0.5">
+                  {(selectedLogStudent.rapidAnswerBurst ?? 0) > 0 ? `${selectedLogStudent.rapidAnswerBurst}/min` : 'Normal'}
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant mb-2">
+                Recent Violation Events ({(selectedLogStudent.tabSwitchLog || []).length})
+              </p>
+              {(selectedLogStudent.tabSwitchLog || []).length === 0 ? (
+                <p className="text-xs text-on-surface-variant bg-surface-container-low rounded-xl p-3">
+                  No violations recorded.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-52 overflow-y-auto">
+                  {[...(selectedLogStudent.tabSwitchLog || [])].reverse().map((ev, i) => (
+                    <div
+                      key={i}
+                      className="rounded-xl bg-surface-container-low border border-outline-variant/60 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-medium text-on-surface">{ev.reason || 'Focus Lost'}</span>
+                      <span className="font-mono text-[10.5px] text-on-surface-variant shrink-0">
+                        {new Date(ev.switchedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </DashboardLayout>
   );
 }

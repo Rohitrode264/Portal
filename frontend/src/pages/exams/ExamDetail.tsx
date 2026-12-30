@@ -445,6 +445,8 @@ export function ExamDetail() {
     defaultMarks: 4,
     defaultNegativeMarks: 1,
     coordinatorCpId: '',
+    maxTabSwitches: 3,
+    shuffleOptions: true,
   });
   const setMeta = (key: keyof typeof metaDraft, val: any) =>
     setMetaDraft(p => ({ ...p, [key]: val }));
@@ -509,6 +511,8 @@ export function ExamDetail() {
         defaultMarks: data.defaultMarks ?? 4,
         defaultNegativeMarks: data.defaultNegativeMarks ?? 1,
         coordinatorCpId: data.isClassDefaultCoordinator ? '' : (data.coordinatorCpId || ''),
+        maxTabSwitches: (data as any).maxTabSwitches ?? 3,
+        shuffleOptions: (data as any).shuffleOptions !== false,
       });
     } catch {
       toast.error('Failed to load exam');
@@ -855,6 +859,12 @@ export function ExamDetail() {
                     <span className="font-bold text-gray-700">{exam.loginWindowMinutes ?? 15} min early</span>
                   </span>
                   <span className="flex items-center gap-1.5">
+                    <span className="text-gray-400">Proctoring:</span>
+                    <span className="font-bold text-gray-700">
+                      {(exam as any).maxTabSwitches ?? 3} strikes · {(exam as any).shuffleOptions !== false ? 'Shuffled A–D' : 'Fixed A–D'}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-1.5">
                     <span className="text-gray-400">Coordinator:</span>
                     <span className="font-bold text-gray-700">
                       {exam.coordinatorCpId 
@@ -964,6 +974,32 @@ export function ExamDetail() {
                     onChange={e => setMeta('scheduledAt', e.target.value)}
                     className="w-full bg-gray-50 border border-gray-100 focus:border-gray-300 rounded-xl px-4 py-3 outline-none text-sm font-medium text-gray-700 transition-colors"
                   />
+                </div>
+
+                {/* Proctoring Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-bold text-gray-500 uppercase tracking-widest block mb-2">
+                      Max Security Strikes (1–10)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      value={metaDraft.maxTabSwitches}
+                      onChange={e => setMeta('maxTabSwitches', Math.min(10, Math.max(1, Number(e.target.value))))}
+                      className="w-full bg-gray-50 border border-gray-100 focus:border-gray-300 rounded-xl px-4 py-3 outline-none text-sm font-bold text-gray-800 transition-colors"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2.5 bg-gray-50 border border-gray-100 rounded-xl px-4 py-3 cursor-pointer mt-auto">
+                    <input
+                      type="checkbox"
+                      checked={metaDraft.shuffleOptions}
+                      onChange={e => setMeta('shuffleOptions', e.target.checked)}
+                      className="w-4 h-4 accent-black"
+                    />
+                    <span className="text-xs font-bold text-gray-700">Shuffle A/B/C/D options per student</span>
+                  </label>
                 </div>
 
                 <div className="flex gap-2 pt-1 border-t border-gray-50">

@@ -21,12 +21,47 @@ type ActiveOtp = {
   resendCount: number;
   createdAt: string;
   cetBucket?: string;
+  deliveryStatus?: 'QUEUED' | 'SENDING' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
+  deliveryChannel?: 'WHATSAPP' | 'ADMIN';
+  phoneUsed?: string;
+  deliveryAttempts?: number;
+  lastDeliveryError?: string;
+  deliveredAt?: string;
 };
 
-type FilterCategory = 'ALL' | 'EXPIRING' | 'PCM' | 'PCB';
+type OtpEventItem = {
+  _id: string;
+  identifier: string;
+  studentName?: string;
+  phone?: string;
+  reason: string;
+  message: string;
+  createdAt: string;
+};
+
+type FilterCategory = 'ALL' | 'FAILED' | 'EXPIRING' | 'PCM' | 'PCB';
+
+function getDeliveryBadgeStyle(status?: ActiveOtp['deliveryStatus']) {
+  switch (status) {
+    case 'DELIVERED':
+    case 'READ':
+      return { bg: 'var(--success-light)', fg: 'var(--success)', border: 'var(--success-muted)', label: status === 'READ' ? 'Read' : 'Delivered', icon: 'done_all' };
+    case 'FAILED':
+      return { bg: 'var(--danger-light)', fg: 'var(--danger)', border: 'var(--danger-muted)', label: 'Failed', icon: 'error' };
+    case 'QUEUED':
+    case 'SENDING':
+      return { bg: 'var(--warning-light)', fg: 'var(--warning)', border: 'var(--warning-muted)', label: status === 'SENDING' ? 'Sending…' : 'Queued', icon: 'schedule_send' };
+    case 'SENT':
+    default:
+      return { bg: 'var(--accent-light)', fg: 'var(--accent)', border: 'var(--border)', label: 'Sent to Meta', icon: 'send' };
+  }
+}
 
 export function AdminOtpPage() {
   const [otps, setOtps] = useState<ActiveOtp[]>([]);
+  const [events, setEvents] = useState<OtpEventItem[]>([]);
+  const [showEvents, setShowEvents] = useState(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch] = useState('');
@@ -55,13 +90,30 @@ export function AdminOtpPage() {
   const fetchOtps = async (initial = false) => {
     if (initial) setLoading(true);
     try {
-      const res = await api.get('/auth/admin/otps');
-      setOtps(res.data.otps || []);
+      const [otpRes, eventRes] = await Promise.all([
+        api.get('/auth/admin/otps'),
+        api.get('/auth/admin/otp-events').catch(() => ({ data: { events: [] } })),
+      ]);
+      setOtps(otpRes.data.otps || []);
+      setEvents(eventRes.data.events || []);
     } catch {
       if (initial) toast.error('Failed to load active OTPs');
     } finally {
       if (initial) setLoading(false);
       setRefreshing(false);
+    }
+  };
+
+  const handleRetryDelivery = async (otpId: string) => {
+    setRetryingId(otpId);
+    try {
+      const res = await api.post(`/auth/admin/otps/${otpId}/retry`);
+      toast.success(res.data.message || 'OTP re-queued for WhatsApp delivery');
+      fetchOtps(false);
+    } catch (err: any) {
+      toast.error(err.response?.data?.error || 'Failed to retry WhatsApp delivery');
+    } finally {
+      setRetryingId(null);
     }
   };
 
@@ -126,6 +178,7 @@ export function AdminOtpPage() {
 
   const filteredOtps = otps.filter((o) => {
     const rem = getRemainingTime(o.expiresAt);
+    if (filterCategory === 'FAILED' && o.deliveryStatus !== 'FAILED') return false;
     if (filterCategory === 'EXPIRING' && (rem.diff <= 0 || rem.diff >= 120)) return false;
     if (filterCategory === 'PCM' && o.cetBucket !== 'PCM') return false;
     if (filterCategory === 'PCB' && o.cetBucket !== 'PCB') return false;
@@ -139,6 +192,7 @@ export function AdminOtpPage() {
     );
   });
 
+  const failedCount = otps.filter((o) => o.deliveryStatus === 'FAILED').length;
   const expiringSoonCount = otps.filter((o) => {
     const rem = getRemainingTime(o.expiresAt);
     return rem.diff > 0 && rem.diff < 120;
@@ -360,6 +414,7 @@ export function AdminOtpPage() {
               {(
                 [
                   { id: 'ALL', label: 'All', count: otps.length },
+                  { id: 'FAILED', label: 'Failed', count: failedCount },
                   { id: 'EXPIRING', label: 'Expiring', count: expiringSoonCount },
                   { id: 'PCM', label: 'PCM', count: pcmCount },
                   { id: 'PCB', label: 'PCB', count: pcbCount },
@@ -423,6 +478,78 @@ export function AdminOtpPage() {
             </div>
           </div>
         </div>
+
+        {/* ── Blocked / Failed Login Diagnostics (last 24h) ─────────────── */}
+        {events.length > 0 && (
+          <div
+            style={{ background: 'var(--surface)', borderColor: 'var(--danger-muted)' }}
+            className="rounded-2xl border overflow-hidden shadow-2xs"
+          >
+            <button
+              type="button"
+              onClick={() => setShowEvents((v) => !v)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-3 cursor-pointer hover:opacity-90"
+            >
+              <div className="flex items-center gap-2.5 text-left min-w-0">
+                <Icon name="report" size={18} style={{ color: 'var(--danger)' }} className="shrink-0" />
+                <div className="min-w-0">
+                  <p style={{ color: 'var(--text)' }} className="text-xs sm:text-[13px] font-bold truncate">
+                    Blocked &amp; Failed OTP Events (Last 24h): {events.length}
+                  </p>
+                  <p style={{ color: 'var(--text-muted)' }} className="text-[11px] truncate">
+                    Latest: {events[0].identifier} — {events[0].reason.replace(/_/g, ' ')} ({events[0].message})
+                  </p>
+                </div>
+              </div>
+              <Icon
+                name={showEvents ? 'expand_less' : 'expand_more'}
+                size={18}
+                style={{ color: 'var(--text-muted)' }}
+                className="shrink-0"
+              />
+            </button>
+            {showEvents && (
+              <div
+                style={{ borderColor: 'var(--border)' }}
+                className="border-t max-h-64 overflow-y-auto divide-y"
+              >
+                {events.map((ev) => (
+                  <div
+                    key={ev._id}
+                    style={{ borderColor: 'var(--border)' }}
+                    className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <span style={{ color: 'var(--text)' }} className="font-mono font-bold mr-2">
+                        {ev.identifier}
+                      </span>
+                      {ev.studentName && (
+                        <span style={{ color: 'var(--text-sub)' }} className="font-medium mr-2">
+                          {ev.studentName}
+                        </span>
+                      )}
+                      <span
+                        style={{
+                          background: 'var(--danger-light)',
+                          color: 'var(--danger)',
+                        }}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase mr-2"
+                      >
+                        {ev.reason.replace(/_/g, ' ')}
+                      </span>
+                      <span style={{ color: 'var(--text-muted)' }} className="text-[11.5px]">
+                        {ev.message}
+                      </span>
+                    </div>
+                    <span style={{ color: 'var(--text-muted)' }} className="font-mono text-[10.5px] shrink-0">
+                      {new Date(ev.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ── Content Area ────────────────────────────────────────────────── */}
         {loading ? (
@@ -590,25 +717,52 @@ export function AdminOtpPage() {
                     }}
                     className="rounded-xl border p-3.5 my-3.5"
                   >
-                    <div className="flex items-center justify-between mb-2">
+                    <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
                       <span
                         style={{ color: 'var(--text-muted)' }}
                         className="text-[10.5px] font-semibold uppercase tracking-wider"
                       >
                         Verification Code
                       </span>
-                      {item.resendCount > 0 && (
-                        <span
-                          style={{
-                            background: 'var(--accent-light)',
-                            color: 'var(--accent)',
-                          }}
-                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
-                        >
-                          Resent {item.resendCount}×
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {(() => {
+                          const dStyle = getDeliveryBadgeStyle(item.deliveryStatus);
+                          return (
+                            <span
+                              style={{
+                                background: dStyle.bg,
+                                color: dStyle.fg,
+                                borderColor: dStyle.border,
+                              }}
+                              title={item.lastDeliveryError || `Sent via ${item.deliveryChannel || 'WHATSAPP'}`}
+                              className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded border"
+                            >
+                              <Icon name={dStyle.icon} size={11} />
+                              {dStyle.label}
+                            </span>
+                          );
+                        })()}
+                        {item.resendCount > 0 && (
+                          <span
+                            style={{
+                              background: 'var(--accent-light)',
+                              color: 'var(--accent)',
+                            }}
+                            className="text-[10px] font-semibold px-1.5 py-0.5 rounded"
+                          >
+                            Resent {item.resendCount}×
+                          </span>
+                        )}
+                      </div>
                     </div>
+                    {item.lastDeliveryError && (
+                      <p
+                        style={{ color: item.deliveryStatus === 'FAILED' ? 'var(--danger)' : 'var(--warning)' }}
+                        className="text-[10.5px] leading-snug mb-2 break-words"
+                      >
+                        {item.lastDeliveryError}
+                      </p>
+                    )}
 
                     <div className="grid grid-cols-6 gap-1.5">
                       {item.otp.split('').map((digit, idx) => (
@@ -667,15 +821,28 @@ export function AdminOtpPage() {
                       </span>
                     )}
 
-                    <button
-                      onClick={() => handleDeleteOtp(item._id, item.identifier)}
-                      style={{ color: 'var(--danger)' }}
-                      className="px-2 py-1 rounded-lg hover:bg-red-500/10 transition-colors flex items-center gap-1 cursor-pointer font-medium text-[11.5px]"
-                      title="Clear / Invalidate OTP"
-                    >
-                      <Icon name="delete" size={14} />
-                      <span>Clear</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleRetryDelivery(item._id)}
+                        disabled={retryingId === item._id || rem.isExpired}
+                        style={{ color: 'var(--primary)' }}
+                        className="px-2 py-1 rounded-lg hover:bg-indigo-500/10 transition-colors flex items-center gap-1 cursor-pointer font-medium text-[11.5px] disabled:opacity-40"
+                        title="Re-send OTP on registered WhatsApp"
+                      >
+                        <Icon name="refresh" size={13} className={retryingId === item._id ? 'animate-spin' : ''} />
+                        <span>Retry</span>
+                      </button>
+                      <button
+                        onClick={() => handleDeleteOtp(item._id, item.identifier)}
+                        style={{ color: 'var(--danger)' }}
+                        className="px-2 py-1 rounded-lg hover:bg-red-500/10 transition-colors flex items-center gap-1 cursor-pointer font-medium text-[11.5px]"
+                        title="Clear / Invalidate OTP"
+                      >
+                        <Icon name="delete" size={14} />
+                        <span>Clear</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -692,6 +859,7 @@ export function AdminOtpPage() {
                     <th>CP ID</th>
                     <th>Group</th>
                     <th className="text-center">OTP Code</th>
+                    <th>Delivery</th>
                     <th>Expires</th>
                     <th className="text-right">Actions</th>
                   </tr>
@@ -778,6 +946,26 @@ export function AdminOtpPage() {
                         </td>
 
                         <td className="px-4 py-3.5">
+                          {(() => {
+                            const dStyle = getDeliveryBadgeStyle(item.deliveryStatus);
+                            return (
+                              <span
+                                style={{
+                                  background: dStyle.bg,
+                                  color: dStyle.fg,
+                                  borderColor: dStyle.border,
+                                }}
+                                title={item.lastDeliveryError || `Channel: ${item.deliveryChannel || 'WHATSAPP'}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold"
+                              >
+                                <Icon name={dStyle.icon} size={12} />
+                                {dStyle.label}
+                              </span>
+                            );
+                          })()}
+                        </td>
+
+                        <td className="px-4 py-3.5">
                           <span
                             style={{
                               color: rem.isExpired
@@ -797,6 +985,16 @@ export function AdminOtpPage() {
 
                         <td className="px-5 py-3.5 text-right">
                           <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleRetryDelivery(item._id)}
+                              disabled={retryingId === item._id || rem.isExpired}
+                              style={{ color: 'var(--primary)' }}
+                              className="p-1.5 rounded-lg hover:bg-indigo-500/10 transition-colors cursor-pointer disabled:opacity-40"
+                              title="Re-send OTP on registered WhatsApp"
+                            >
+                              <Icon name="refresh" size={15} className={retryingId === item._id ? 'animate-spin' : ''} />
+                            </button>
                             <Button
                               size="sm"
                               variant={isCopied ? 'primary' : 'secondary'}

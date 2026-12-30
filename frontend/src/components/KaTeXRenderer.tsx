@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import DOMPurify from 'dompurify';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 
@@ -20,11 +21,16 @@ export const KaTeXRenderer: React.FC<KaTeXRendererProps> = React.memo(({
   const renderedHtml = useMemo(() => {
     if (!content) return '';
 
+    // Sanitize source HTML before KaTeX runs (keeps MathML/SVG spans untouched while blocking XSS)
+    const cleanContent = DOMPurify.sanitize(content, {
+      ADD_ATTR: ['class'],
+    });
+
     // Regex to match math delimiters: $$, $, \[, \(
     const mathRegex = /(\$\$[\s\S]+?\$\$|\$[^\$]+?\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\))/g;
 
     // Replace math expressions with rendered KaTeX HTML
-    const processed = content.replace(mathRegex, (match) => {
+    const processed = cleanContent.replace(mathRegex, (match) => {
       let isDisplay = match.startsWith('$$') || match.startsWith('\\[');
       let formula = '';
 

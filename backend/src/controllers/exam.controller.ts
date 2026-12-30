@@ -17,7 +17,7 @@ export class ExamController {
     // 1. Create Exam Shell
     async createExam(req: Request, res: Response): Promise<void> {
         try {
-            const { title, classId, group, duration, scheduledAt, loginWindowMinutes, defaultMarks, defaultNegativeMarks, coordinatorCpId } = req.body;
+            const { title, classId, group, duration, scheduledAt, loginWindowMinutes, defaultMarks, defaultNegativeMarks, coordinatorCpId, maxTabSwitches, shuffleOptions } = req.body;
             const userCpId = (req as any).user.userId;
 
             if (!title || !classId || !group || !duration) {
@@ -78,6 +78,11 @@ export class ExamController {
                 questions: []
             }));
 
+            const parsedMaxStrikes =
+                typeof maxTabSwitches === 'number' && Number.isFinite(maxTabSwitches)
+                    ? Math.min(10, Math.max(1, Math.floor(maxTabSwitches)))
+                    : 3;
+
             const exam = await Exam.create({
                 title,
                 classId,
@@ -89,6 +94,9 @@ export class ExamController {
                 defaultMarks: defaultMarks ?? 4,
                 defaultNegativeMarks: defaultNegativeMarks ?? 1,
                 coordinatorCpId: coordinatorCpId || undefined,
+                maxTabSwitches: parsedMaxStrikes,
+                shuffleOptions: shuffleOptions !== undefined ? Boolean(shuffleOptions) : true,
+                publishMode: 'FULL',
                 createdBy: userCpId,
                 sections
             });
@@ -104,7 +112,7 @@ export class ExamController {
     async updateExam(req: Request, res: Response): Promise<void> {
         try {
             const { id } = req.params;
-            const { title, duration, scheduledAt, loginWindowMinutes, defaultMarks, defaultNegativeMarks, coordinatorCpId } = req.body;
+            const { title, duration, scheduledAt, loginWindowMinutes, defaultMarks, defaultNegativeMarks, coordinatorCpId, maxTabSwitches, shuffleOptions, publishMode } = req.body;
 
             const exam = await Exam.findById(id);
             if (!exam) {
@@ -160,6 +168,12 @@ export class ExamController {
             if (defaultMarks !== undefined) exam.defaultMarks = defaultMarks;
             if (defaultNegativeMarks !== undefined) exam.defaultNegativeMarks = defaultNegativeMarks;
             if (coordinatorCpId !== undefined) exam.coordinatorCpId = coordinatorCpId || undefined;
+            if (maxTabSwitches !== undefined) {
+                const n = Number(maxTabSwitches);
+                if (Number.isFinite(n)) exam.maxTabSwitches = Math.min(10, Math.max(1, Math.floor(n)));
+            }
+            if (shuffleOptions !== undefined) exam.shuffleOptions = Boolean(shuffleOptions);
+            if (publishMode === 'FULL' || publishMode === 'SCORE_ONLY') exam.publishMode = publishMode;
 
             await exam.save();
             res.json({ message: 'Exam updated', exam });
@@ -524,15 +538,26 @@ export class ExamController {
         }
     }
 
-    // 7. Lock Exam
+    // 7. Lock Exam (ADMIN or assigned Coordinator only)
     async lockExam(req: Request, res: Response): Promise<void> {
         try {
             const { id } = req.params;
+            const userRole = (req as any).user.role;
+            const userCpId = (req as any).user.userId;
             const exam = await Exam.findById(id);
 
             if (!exam || exam.status !== 'DRAFT') {
                 res.status(400).json({ error: 'Exam not found or not DRAFT' });
                 return;
+            }
+
+            if (userRole !== 'ADMIN' && exam.coordinatorCpId !== userCpId) {
+                const config = await ClassConfig.findOne({ classId: exam.classId, group: exam.group });
+                const isSectionCoord = Boolean(config?.sections?.some(s => s.coordinatorCpId === userCpId));
+                if (!isSectionCoord) {
+                    res.status(403).json({ error: 'Only ADMIN or an assigned exam coordinator can lock this exam.' });
+                    return;
+                }
             }
 
             const allReady = exam.sections.every(s => s.status === 'READY');
@@ -581,17 +606,28 @@ export class ExamController {
         }
     }
 
-    // 7.5 Publish Exam
+    // 7.5 Publish Exam (ADMIN or assigned Coordinator only)
     async publishExam(req: Request, res: Response): Promise<void> {
         try {
             const { id } = req.params;
             const { scheduledAt } = req.body;
+            const userRole = (req as any).user.role;
+            const userCpId = (req as any).user.userId;
 
             const exam = await Exam.findById(id);
 
             if (!exam) {
                 res.status(404).json({ error: 'Exam not found' });
                 return;
+            }
+
+            if (userRole !== 'ADMIN' && exam.coordinatorCpId !== userCpId) {
+                const config = await ClassConfig.findOne({ classId: exam.classId, group: exam.group });
+                const isSectionCoord = Boolean(config?.sections?.some(s => s.coordinatorCpId === userCpId));
+                if (!isSectionCoord) {
+                    res.status(403).json({ error: 'Only ADMIN or an assigned exam coordinator can publish this exam.' });
+                    return;
+                }
             }
 
             if (exam.status !== 'LOCKED') {
@@ -702,21 +738,32 @@ export class ExamController {
     async publishResult(req: Request, res: Response): Promise<void> {
         try {
             const { id } = req.params;
-            const { publish } = req.body; // true or false
-            const isPub = publish !== undefined ? Boolean(publish) : true;
+            const { publish, publishMode } = req.body; // true/false + optional 'FULL' | 'SCORE_ONLY'
+            const updateFields: any = {};
+            if (publish !== undefined) updateFields.isResultPublished = Boolean(publish);
+            if (publishMode === 'FULL' || publishMode === 'SCORE_ONLY') {
+                updateFields.publishMode = publishMode;
+            }
+            if (updateFields.isResultPublished === undefined && updateFields.publishMode === undefined) {
+                updateFields.isResultPublished = true;
+            }
 
-            const exam = await Exam.findByIdAndUpdate(
-                id,
-                { isResultPublished: isPub },
-                { new: true }
-            );
+            const exam = await Exam.findByIdAndUpdate(id, updateFields, { new: true });
 
             if (!exam) {
                 res.status(404).json({ error: 'Exam not found' });
                 return;
             }
 
-            res.json({ message: isPub ? 'Results published to students!' : 'Results unpublished.', isResultPublished: exam.isResultPublished });
+            res.json({
+                message: exam.isResultPublished
+                    ? exam.publishMode === 'SCORE_ONLY'
+                        ? 'Scores & ranks published (answer key hidden).'
+                        : 'Full results & answer key published to students!'
+                    : 'Results unpublished.',
+                isResultPublished: exam.isResultPublished,
+                publishMode: exam.publishMode || 'FULL',
+            });
         } catch (error: any) {
             console.error('Publish Result Error:', error);
             res.status(500).json({ error: 'Failed to publish result' });
@@ -869,6 +916,149 @@ export class ExamController {
         } catch (error: any) {
             console.error('Import Questions Error:', error);
             res.status(500).json({ error: 'Failed to import questions' });
+        }
+    }
+
+    // 10. Question-wise Class Discussion Analytics (ADMIN & TEACHER ONLY — never exposed to students)
+    async getDiscussionAnalytics(req: Request, res: Response): Promise<void> {
+        try {
+            const { id } = req.params;
+            const exam = await Exam.findById(id);
+            if (!exam) {
+                res.status(404).json({ error: 'Exam not found' });
+                return;
+            }
+
+            // Include all attended sessions (canonical answers stored in ExamSession.answers)
+            const sessions = await ExamSession.find({
+                examId: exam._id,
+                status: { $ne: 'ABSENT' },
+            }).select('answers');
+
+            const totalAttended = sessions.length;
+
+            // Count option selections per questionId in O(sessions * questions)
+            const countsByQId = new Map<string, { A: number; B: number; C: number; D: number }>();
+            for (const sess of sessions) {
+                for (const ans of sess.answers || []) {
+                    if (!ans.questionId || !ans.selectedOption) continue;
+                    const qKey = ans.questionId.toString();
+                    let entry = countsByQId.get(qKey);
+                    if (!entry) {
+                        entry = { A: 0, B: 0, C: 0, D: 0 };
+                        countsByQId.set(qKey, entry);
+                    }
+                    if (ans.selectedOption === 'A' || ans.selectedOption === 'B' || ans.selectedOption === 'C' || ans.selectedOption === 'D') {
+                        entry[ans.selectedOption] += 1;
+                    }
+                }
+            }
+
+            const round1 = (val: number) => Math.round(val * 10) / 10;
+            let paperIndex = 0;
+            const questions: any[] = [];
+            const letters: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+
+            for (const sec of exam.sections || []) {
+                for (const q of sec.questions || []) {
+                    paperIndex += 1;
+                    const qIdStr = q._id ? q._id.toString() : `${sec.subject}-${paperIndex}`;
+                    const c = countsByQId.get(qIdStr) || { A: 0, B: 0, C: 0, D: 0 };
+
+                    const attemptedCount = c.A + c.B + c.C + c.D;
+                    const skippedCount = Math.max(0, totalAttended - attemptedCount);
+                    const correctCount = c[q.correctAnswer] || 0;
+                    const wrongCount = Math.max(0, attemptedCount - correctCount);
+
+                    const attemptRatePct = totalAttended > 0 ? round1((attemptedCount / totalAttended) * 100) : 0;
+                    const skippedPct = totalAttended > 0 ? round1((skippedCount / totalAttended) * 100) : 0;
+                    const accuracyPct = totalAttended > 0 ? round1((correctCount / totalAttended) * 100) : 0;
+                    const accuracyAmongAttemptedPct = attemptedCount > 0 ? round1((correctCount / attemptedCount) * 100) : 0;
+                    const wrongPct = totalAttended > 0 ? round1((wrongCount / totalAttended) * 100) : 0;
+
+                    // Identify biggest distractor (most-picked WRONG option)
+                    let topTrapOption: 'A' | 'B' | 'C' | 'D' | null = null;
+                    let topTrapCount = 0;
+                    for (const l of letters) {
+                        if (l === q.correctAnswer) continue;
+                        if (c[l] > topTrapCount) {
+                            topTrapCount = c[l];
+                            topTrapOption = l;
+                        }
+                    }
+                    const topTrapPct = totalAttended > 0 ? round1((topTrapCount / totalAttended) * 100) : 0;
+
+                    const difficultyBucket: 'HARD' | 'MEDIUM' | 'EASY' =
+                        totalAttended === 0
+                            ? 'MEDIUM'
+                            : accuracyPct < 40
+                            ? 'HARD'
+                            : accuracyPct <= 70
+                            ? 'MEDIUM'
+                            : 'EASY';
+
+                    questions.push({
+                        _id: qIdStr,
+                        paperIndex,
+                        subject: sec.subject,
+                        text: q.text,
+                        options: [...q.options],
+                        correctAnswer: q.correctAnswer,
+                        marks: q.marks ?? sec.defaultMarks ?? exam.defaultMarks ?? 4,
+                        negativeMarks: q.negativeMarks ?? sec.defaultNegativeMarks ?? exam.defaultNegativeMarks ?? 1,
+                        diagramUrl: q.diagramUrl || undefined,
+                        diagramUrls: q.diagramUrls || [],
+                        totalAttended,
+                        attemptedCount,
+                        attemptRatePct,
+                        skippedCount,
+                        skippedPct,
+                        correctCount,
+                        wrongCount,
+                        accuracyPct,
+                        accuracyAmongAttemptedPct,
+                        wrongPct,
+                        optionCounts: c,
+                        topTrapOption: topTrapCount > 0 ? topTrapOption : null,
+                        topTrapCount,
+                        topTrapPct,
+                        difficultyBucket,
+                    });
+                }
+            }
+
+            const hardCount = questions.filter((q) => q.difficultyBucket === 'HARD').length;
+            const mediumCount = questions.filter((q) => q.difficultyBucket === 'MEDIUM').length;
+            const easyCount = questions.filter((q) => q.difficultyBucket === 'EASY').length;
+            const avgAccuracyPct =
+                questions.length > 0 && totalAttended > 0
+                    ? round1(questions.reduce((acc, q) => acc + q.accuracyPct, 0) / questions.length)
+                    : 0;
+
+            res.json({
+                exam: {
+                    _id: exam._id,
+                    title: exam.title,
+                    className: exam.className,
+                    group: exam.group,
+                    duration: exam.duration,
+                    scheduledAt: exam.scheduledAt,
+                    status: exam.status,
+                },
+                summary: {
+                    totalAttended,
+                    totalQuestions: questions.length,
+                    avgAccuracyPct,
+                    hardCount,
+                    mediumCount,
+                    easyCount,
+                    needsDiscussionCount: questions.filter((q) => totalAttended > 0 && q.accuracyPct < 50).length,
+                },
+                questions,
+            });
+        } catch (error: any) {
+            console.error('getDiscussionAnalytics Error:', error);
+            res.status(500).json({ error: 'Failed to load class discussion analytics' });
         }
     }
 }

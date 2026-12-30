@@ -4,6 +4,7 @@ export interface ISession extends Document {
     userId: string;       // CP ID (student, teacher, or admin)
     role: string;
     sessionId: string;    // UUID — rotates on every login
+    refreshTokenHash?: string; // SHA-256 hash of active refresh token (prevents STUDENT proxy token reuse)
     lastSeen: Date;
     isExamLocked: boolean;
     lockedExamId?: string;
@@ -15,6 +16,7 @@ const SessionSchema = new Schema<ISession>(
         userId: { type: String, required: true, index: true },
         role: { type: String, required: true },
         sessionId: { type: String, required: true, unique: true },
+        refreshTokenHash: { type: String },
         lastSeen: { type: Date, default: Date.now },
         isExamLocked: { type: Boolean, default: false },
         lockedExamId: { type: String },

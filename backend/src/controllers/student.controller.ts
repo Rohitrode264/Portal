@@ -448,6 +448,7 @@ export class StudentController {
                 }
             }
 
+            const publishMode = exam.publishMode || 'FULL';
             res.json({
                 exam: {
                     _id: exam._id,
@@ -456,7 +457,8 @@ export class StudentController {
                     group: exam.group,
                     duration: exam.duration,
                     scheduledAt: exam.scheduledAt,
-                    maxMarks
+                    maxMarks,
+                    publishMode
                 },
                 summary: {
                     status: mySession.status,
@@ -472,7 +474,8 @@ export class StudentController {
                     subjectScores
                 },
                 statePrediction,
-                questions: detailedQuestions
+                // Hide questions & answer key when published as SCORE_ONLY (protects reused papers)
+                questions: publishMode === 'SCORE_ONLY' ? [] : detailedQuestions
             });
         } catch (error: any) {
             console.error('Get Student Exam Result Error:', error);

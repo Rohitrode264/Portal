@@ -8,6 +8,123 @@ import { Session } from "../models/Session.model";
 import { ClassConfig } from "../models/ClassConfig.model";
 import { sectionService } from "../services/section.service";
 import { mhtcetEngine } from "../services/mhtcetEngine.service";
+import {
+  applyOptionPermutation,
+  createSeededRandom,
+  getOptionPermutation,
+  getStringSeed,
+  mapCanonicalToDisplayed,
+  mapDisplayedToCanonical,
+  OptionLetter,
+} from "../utils/examShuffle";
+
+const VALID_OPTION_LETTERS = new Set<string>(["A", "B", "C", "D"]);
+const OFFLINE_GAP_THRESHOLD_MS = 40_000; // 40s silence on 20s±3s heartbeat = genuine drop/airplane mode
+const DEADLINE_GRACE_MS = 3_000;
+const SUBMIT_GRACE_MS = 10_000;
+const DEFAULT_MAX_TAB_SWITCHES = 3;
+
+function getClientIp(req: Request): string {
+  const xff = req.headers["x-forwarded-for"];
+  if (typeof xff === "string" && xff.trim()) {
+    return xff.split(",")[0].trim().slice(0, 80);
+  }
+  if (Array.isArray(xff) && xff.length > 0) {
+    return String(xff[0]).split(",")[0].trim().slice(0, 80);
+  }
+  return String(req.ip || req.socket?.remoteAddress || "unknown").slice(0, 80);
+}
+
+function getUserAgent(req: Request): string {
+  return String(req.headers["user-agent"] || "unknown").slice(0, 220);
+}
+
+function getExamEndTimeMs(exam: any): number | null {
+  if (!exam || exam.status !== "LIVE") return null;
+  const startRef = exam.scheduledAt
+    ? new Date(exam.scheduledAt).getTime()
+    : new Date(exam.updatedAt).getTime();
+  return startRef + exam.duration * 60 * 1000;
+}
+
+function getMaxStrikes(exam: any): number {
+  const raw = exam?.maxTabSwitches;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 1) {
+    return Math.min(10, Math.floor(raw));
+  }
+  return DEFAULT_MAX_TAB_SWITCHES;
+}
+
+async function isStudentEnrolledInExam(studentCpId: string, exam: any): Promise<boolean> {
+  const student = await Student.findOne({
+    admissionNumber: studentCpId,
+    status: "ACTIVE",
+    cetBucket: exam.group,
+  }).select("_id");
+  if (!student) return false;
+
+  const enrollment = await Enrollment.findOne({
+    studentId: student._id,
+    academicClassId: exam.classId,
+    status: "ONGOING",
+  }).select("_id");
+  return Boolean(enrollment);
+}
+
+function computeAlternatingIpAlert(ipHistory: Array<{ ip: string; seenAt: Date }> = []): boolean {
+  if (!Array.isArray(ipHistory) || ipHistory.length < 3) return false;
+  // Detect A -> B -> A switching within a short window (classic proxy/shared-session signature,
+  // unlike normal cellular tower handoff which moves A -> B cleanly)
+  for (let i = 2; i < ipHistory.length; i++) {
+    const a = ipHistory[i - 2];
+    const b = ipHistory[i - 1];
+    const c = ipHistory[i];
+    if (a.ip !== b.ip && c.ip === a.ip) {
+      const spanMs = new Date(c.seenAt).getTime() - new Date(a.seenAt).getTime();
+      if (spanMs <= 10 * 60 * 1000) return true;
+    }
+  }
+  return false;
+}
+
+function computeRapidBurstCount(answers: Array<{ answeredAt?: Date }> = []): number {
+  const times = answers
+    .map((a) => (a.answeredAt ? new Date(a.answeredAt).getTime() : 0))
+    .filter((t) => t > 0)
+    .sort((a, b) => a - b);
+  if (times.length < 15) return 0;
+
+  let maxInMinute = 0;
+  let left = 0;
+  for (let right = 0; right < times.length; right++) {
+    while (times[right] - times[left] > 60_000) left++;
+    const count = right - left + 1;
+    if (count > maxInMinute) maxInMinute = count;
+  }
+  return maxInMinute >= 15 ? maxInMinute : 0;
+}
+
+function findQuestionInExam(exam: any, questionId: string): any | null {
+  for (const sec of exam.sections || []) {
+    for (const q of sec.questions || []) {
+      if (q._id && q._id.toString() === questionId) {
+        return q;
+      }
+    }
+  }
+  return null;
+}
+
+async function autoFinalizeSingleSession(examId: string, session: any, studentCpId: string): Promise<void> {
+  session.status = "AUTO_SUBMITTED";
+  session.submittedAt = new Date();
+  await session.save();
+  await Session.updateMany(
+    { userId: studentCpId },
+    { isExamLocked: false, lockedExamId: null }
+  );
+  mhtcetEngine.syncPredictionsForExam(examId, [studentCpId]).catch(() => {});
+}
 
 export class LiveExamController {
   // --- TEACHER ACTIONS ---
@@ -50,6 +167,14 @@ export class LiveExamController {
       session.markedPresentAt = new Date();
       if (isLive) {
         session.startedAt = new Date();
+        // Proactively bind lockedSessionId to student's current active portal session
+        const activePortalSession = await Session.findOne({ userId: studentCpId }).select("sessionId");
+        if (activePortalSession?.sessionId) {
+          session.lockedSessionId = activePortalSession.sessionId;
+        }
+        if (session.optionsShuffled === undefined) {
+          session.optionsShuffled = examObj.shuffleOptions !== false;
+        }
       }
       
       await session.save();
@@ -93,6 +218,14 @@ export class LiveExamController {
 
       const liveStart = now;
 
+      // Capture present sessions before bulk status change so we can lock portal_sessions & bind lockedSessionId
+      const targetPresent = await ExamSession.find(filter).select("_id studentCpId optionsShuffled");
+      const targetCpIds = targetPresent.map((s) => s.studentCpId);
+      const activePortalSessions = targetCpIds.length > 0
+        ? await Session.find({ userId: { $in: targetCpIds } }).select("userId sessionId")
+        : [];
+      const portalSessionMap = new Map(activePortalSessions.map((p) => [p.userId, p.sessionId]));
+
       const result = await ExamSession.updateMany(
         filter,
         {
@@ -100,6 +233,23 @@ export class LiveExamController {
           startedAt: now,
         },
       );
+
+      // Proactively bind lockedSessionId per released student & snapshot optionsShuffled for new launches
+      const shouldShuffle = examObj.shuffleOptions !== false;
+      if (targetPresent.length > 0) {
+        await Promise.all(
+          targetPresent.map((ps) => {
+            const setFields: any = {};
+            const sid = portalSessionMap.get(ps.studentCpId);
+            if (sid) setFields.lockedSessionId = sid;
+            if (ps.optionsShuffled === undefined) setFields.optionsShuffled = shouldShuffle;
+            return Object.keys(setFields).length > 0
+              ? ExamSession.updateOne({ _id: ps._id }, { $set: setFields })
+              : Promise.resolve();
+          })
+        );
+      }
+
       // Also lock all these students in portal_sessions so they cannot get new OTPs!
       const presentSessions = await ExamSession.find({
         examId: id,
@@ -164,11 +314,25 @@ export class LiveExamController {
       // 5. Fetch existing exam sessions
       const sessions = await ExamSession.find({ examId: id });
 
-      // 6. Map students to roster list
+      const maxTabSwitches = getMaxStrikes(exam);
+
+      // 6. Map students to roster list with anti-cheat forensics
       const roster = allowedStudents.map((student) => {
         const session = sessions.find(
           (s) => s.studentCpId === student.admissionNumber,
         );
+        const offlineGaps = (session?.offlineGaps || []) as Array<{ startedAt: Date; endedAt: Date; durationSec: number }>;
+        const maxOfflineGapSec = offlineGaps.reduce((mx, g) => Math.max(mx, g.durationSec || 0), 0);
+        const ipHistory = (session?.ipHistory || []) as Array<{ ip: string; seenAt: Date; userAgent?: string }>;
+        const distinctIps = new Set(ipHistory.map((e) => e.ip).filter(Boolean));
+        const userAgentChanged = Boolean(
+          session?.initialUserAgent &&
+          ipHistory.some((e) => e.userAgent && e.userAgent !== session.initialUserAgent)
+        );
+        const alternatingIpAlert = computeAlternatingIpAlert(ipHistory);
+        const rapidAnswerBurst = computeRapidBurstCount((session?.answers || []) as any[]);
+        const tabSwitchLog = (session?.tabSwitchLog || []).slice(-15);
+
         return {
           studentCpId: student.admissionNumber,
           name: `${student.firstName} ${student.lastName}`,
@@ -178,12 +342,22 @@ export class LiveExamController {
           startedAt: session?.startedAt || null,
           submittedAt: session?.submittedAt || null,
           tabSwitchCount: session?.tabSwitchCount || 0,
+          totalViolations: session?.totalViolations ?? session?.tabSwitchCount ?? 0,
+          maxTabSwitches,
+          resumeCount: (session?.resumeHistory || []).length,
+          offlineGapsCount: offlineGaps.length,
+          maxOfflineGapSec,
+          ipChangeCount: Math.max(0, distinctIps.size - 1),
+          alternatingIpAlert,
+          userAgentChanged,
+          rapidAnswerBurst,
+          tabSwitchLog,
           heartbeatLastSeen: session?.heartbeatLastSeen || null,
           hasGrievance: session?.hasGrievance || false,
         };
       });
 
-      res.json({ roster });
+      res.json({ roster, maxTabSwitches });
     } catch (error: any) {
       console.error("getLiveStatus error:", error);
       res.status(500).json({ error: "Failed to fetch live status" });
@@ -207,6 +381,18 @@ export class LiveExamController {
         return;
       }
 
+      // Enforce enrollment & PCM/PCB group match so students cannot enter another batch's exam
+      const enrolled = await isStudentEnrolledInExam(userCpId, exam);
+      if (!enrolled) {
+        res.status(403).json({
+          error: "Access Denied: You are not enrolled in this exam's class or stream group.",
+        });
+        return;
+      }
+
+      const clientIp = getClientIp(req);
+      const clientUa = getUserAgent(req);
+
       let session = await ExamSession.findOne({
         examId: new Types.ObjectId(id as string),
         studentCpId: userCpId,
@@ -220,6 +406,8 @@ export class LiveExamController {
             studentCpId: userCpId,
             status: "ABSENT",
             heartbeatLastSeen: new Date(),
+            initialIp: clientIp,
+            initialUserAgent: clientUa,
           });
         } else {
           session.heartbeatLastSeen = new Date();
@@ -242,6 +430,14 @@ export class LiveExamController {
         return;
       }
 
+      // Enforce hard server-side deadline on LIVE exams
+      const examEndMs = getExamEndTimeMs(exam);
+      if (examEndMs !== null && Date.now() > examEndMs + DEADLINE_GRACE_MS && session.status === "IN_PROGRESS") {
+        await autoFinalizeSingleSession(id as string, session, userCpId);
+        res.status(400).json({ error: "Exam time has ended. Your saved answers were auto-submitted." });
+        return;
+      }
+
       if (session.status === "PRESENT") {
         // Student is verified present by coordinator. Waiting for coordinator to release test paper!
         session.heartbeatLastSeen = new Date();
@@ -253,67 +449,74 @@ export class LiveExamController {
         });
         return;
       } else if (session.status === "IN_PROGRESS") {
-        // If lockedSessionId is not bound yet (e.g., released by coordinator via release-all button), bind it now!
+        // If lockedSessionId is not bound yet, bind it now
         if (!session.lockedSessionId) {
           session.lockedSessionId = currentSessionId;
           session.startedAt = session.startedAt || new Date();
-          session.heartbeatLastSeen = new Date();
-          await session.save();
         } else if (session.lockedSessionId !== currentSessionId) {
-          // Re-joining from a different device/session! Validate session lock!
           res.status(403).json({
             error:
               "SECURITY LOCKOUT: Exam started on another device/session. You cannot resume here.",
           });
           return;
         }
+
+        // Snapshot optionsShuffled only on first active start (preserves legacy unshuffled sessions!)
+        if (session.optionsShuffled === undefined) {
+          session.optionsShuffled =
+            exam.shuffleOptions !== false && (session.answers || []).length === 0;
+        }
+
+        if (!session.initialIp) session.initialIp = clientIp;
+        if (!session.initialUserAgent) session.initialUserAgent = clientUa;
+
+        const ipHist = session.ipHistory || [];
+        const lastIpEvent = ipHist[ipHist.length - 1];
+        if (!lastIpEvent || lastIpEvent.ip !== clientIp || lastIpEvent.userAgent !== clientUa) {
+          ipHist.push({ ip: clientIp, seenAt: new Date(), userAgent: clientUa });
+          if (ipHist.length > 20) ipHist.splice(0, ipHist.length - 20);
+          session.ipHistory = ipHist;
+        }
+
+        session.heartbeatLastSeen = new Date();
+        await session.save();
+
         await Session.updateOne(
           { userId: userCpId },
           { isExamLocked: true, lockedExamId: id as string },
         );
       }
 
-      // Calculate synchronized remaining time for late arrivals or ongoing test
+      // Calculate synchronized remaining time
       let remainingSeconds = exam.duration * 60;
-      if (exam.status === "LIVE") {
-        const startRef = exam.scheduledAt
-          ? new Date(exam.scheduledAt).getTime()
-          : new Date(exam.updatedAt).getTime();
-        const elapsedSeconds = Math.floor((Date.now() - startRef) / 1000);
-        if (elapsedSeconds > 0) {
-          remainingSeconds = Math.max(0, exam.duration * 60 - elapsedSeconds);
-        }
+      if (examEndMs !== null) {
+        remainingSeconds = Math.max(0, Math.floor((examEndMs - Date.now()) / 1000));
       }
 
-      // Strip correct answers and shuffle questions per student
+      const useOptionShuffle = Boolean(session.optionsShuffled);
+      const maxTabSwitches = getMaxStrikes(exam);
+      const permByQuestionId = new Map<string, number[]>();
+
+      // Strip correct answers and deterministically shuffle questions (+ options when enabled)
       const sanitizedExam: any = exam.toObject();
       sanitizedExam.remainingSeconds = remainingSeconds;
-      
-      // Deterministic PRNG helpers
-      const getStringSeed = (str: string) => {
-        let h = 0;
-        for(let i = 0; i < str.length; i++) {
-          h = Math.imul(31, h) + str.charCodeAt(i) | 0;
-        }
-        return h;
-      };
-      const seededRandom = (seed: number) => {
-        return function() {
-          seed |= 0; seed = seed + 0x9e3779b9 | 0;
-          let t = seed ^ seed >>> 16; t = Math.imul(t, 0x21f0aaad);
-          t = t ^ t >>> 15; t = Math.imul(t, 0x735a2d97);
-          return ((t = t ^ t >>> 15) >>> 0) / 4294967296;
-        }
-      };
+      sanitizedExam.maxTabSwitches = maxTabSwitches;
+      sanitizedExam.optionsShuffled = useOptionShuffle;
 
       sanitizedExam.sections.forEach((sec: any) => {
         sec.questions.forEach((q: any) => {
           delete q.correctAnswer;
+          if (useOptionShuffle && q._id && Array.isArray(q.options)) {
+            const qIdStr = q._id.toString();
+            const perm = getOptionPermutation(userCpId, exam._id.toString(), qIdStr, q.options);
+            permByQuestionId.set(qIdStr, perm);
+            q.options = applyOptionPermutation(q.options, perm);
+          }
         });
 
-        // Shuffle deterministically based on student ID + exam ID + section
+        // Shuffle questions deterministically based on student ID + exam ID + section
         const seedStr = `${userCpId}_${exam._id.toString()}_${sec.subject}`;
-        const random = seededRandom(getStringSeed(seedStr));
+        const random = createSeededRandom(getStringSeed(seedStr));
         for (let i = sec.questions.length - 1; i > 0; i--) {
           const j = Math.floor(random() * (i + 1));
           const temp = sec.questions[i];
@@ -322,11 +525,26 @@ export class LiveExamController {
         }
       });
 
+      // Map saved canonical answer letters to the student's displayed letters for UI hydration
+      const clientAnswers = (session.answers || []).map((a: any) => {
+        const qIdStr = a.questionId.toString();
+        const perm = permByQuestionId.get(qIdStr);
+        return {
+          questionId: a.questionId,
+          selectedOption:
+            useOptionShuffle && perm
+              ? mapCanonicalToDisplayed(a.selectedOption as OptionLetter, perm)
+              : a.selectedOption,
+        };
+      });
+
       res.json({
         exam: sanitizedExam,
         session: {
-          answers: session.answers,
+          status: session.status,
+          answers: clientAnswers,
           tabSwitchCount: session.tabSwitchCount,
+          maxTabSwitches,
         },
       });
     } catch (error: any) {
@@ -335,17 +553,20 @@ export class LiveExamController {
     }
   }
 
-  // 2. Heartbeat (every 10s)
+  // 2. Heartbeat (every ~20s with jitter — lightweight atomic update on routine ticks)
   async heartbeat(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
       const userCpId = (req as any).user.userId;
       const currentSessionId = (req as any).user.sessionId;
+      const now = new Date();
+      const clientIp = getClientIp(req);
+      const clientUa = getUserAgent(req);
 
       const session = await ExamSession.findOne({
         examId: new Types.ObjectId(id as string),
         studentCpId: userCpId,
-      });
+      }).select("_id status lockedSessionId heartbeatLastSeen initialIp initialUserAgent ipHistory offlineGaps answers tabSwitchCount");
 
       if (!session) {
         res.status(400).json({ error: "No active exam session" });
@@ -364,37 +585,108 @@ export class LiveExamController {
         return;
       }
 
-      if (
-        session.status !== "IN_PROGRESS" && session.status !== "ABSENT"
-      ) {
+      if (session.status !== "IN_PROGRESS" && session.status !== "ABSENT") {
         res.status(400).json({ error: "No active exam session" });
         return;
       }
 
-      if (
-        session.status === "IN_PROGRESS" &&
-        session.lockedSessionId !== currentSessionId
-      ) {
+      if (session.status === "IN_PROGRESS" && session.lockedSessionId !== currentSessionId) {
         res.status(403).json({ error: "Session locked to another device" });
         return;
       }
 
-      session.heartbeatLastSeen = new Date();
-      await session.save();
+      // Check server-side deadline when exam is active
+      if (session.status === "IN_PROGRESS") {
+        const exam = await Exam.findById(id).select("status scheduledAt updatedAt duration");
+        const examEndMs = getExamEndTimeMs(exam);
+        if (examEndMs !== null && now.getTime() > examEndMs + DEADLINE_GRACE_MS) {
+          await autoFinalizeSingleSession(id as string, session, userCpId);
+          res.json({
+            ok: false,
+            ended: true,
+            status: "AUTO_SUBMITTED",
+            message: "Time is up! Your exam has been auto-submitted."
+          });
+          return;
+        }
+      }
 
+      // Lightweight atomic update — only push to forensic arrays when gap > 40s or IP/UA changed!
+      const updateOps: any = { $set: { heartbeatLastSeen: now } };
+      const pushOps: any = {};
+
+      if (session.status === "IN_PROGRESS") {
+        if (session.heartbeatLastSeen) {
+          const gapMs = now.getTime() - new Date(session.heartbeatLastSeen).getTime();
+          if (gapMs > OFFLINE_GAP_THRESHOLD_MS) {
+            pushOps.offlineGaps = {
+              $each: [{
+                startedAt: session.heartbeatLastSeen,
+                endedAt: now,
+                durationSec: Math.round(gapMs / 1000),
+              }],
+              $slice: -25,
+            };
+          }
+        }
+
+        const ipHist = session.ipHistory || [];
+        const lastIp = ipHist[ipHist.length - 1];
+        if (!session.initialIp) updateOps.$set.initialIp = clientIp;
+        if (!session.initialUserAgent) updateOps.$set.initialUserAgent = clientUa;
+        if (!lastIp || lastIp.ip !== clientIp || lastIp.userAgent !== clientUa) {
+          pushOps.ipHistory = {
+            $each: [{ ip: clientIp, seenAt: now, userAgent: clientUa }],
+            $slice: -20,
+          };
+        }
+      }
+
+      if (Object.keys(pushOps).length > 0) {
+        updateOps.$push = pushOps;
+      }
+
+      await ExamSession.updateOne({ _id: session._id }, updateOps);
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: "Heartbeat failed" });
     }
   }
 
-  // 3. Save Answers (real-time)
+  // 3. Save Answers (real-time, deadline-checked, validated, canonicalized)
   async saveAnswer(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
       const { questionId, selectedOption } = req.body;
       const userCpId = (req as any).user.userId;
       const currentSessionId = (req as any).user.sessionId;
+
+      if (!questionId || typeof questionId !== "string" || !Types.ObjectId.isValid(questionId)) {
+        res.status(400).json({ error: "Invalid questionId" });
+        return;
+      }
+      if (selectedOption !== null && selectedOption !== undefined && !VALID_OPTION_LETTERS.has(selectedOption)) {
+        res.status(400).json({ error: "Invalid selectedOption (expected A, B, C, D, or null)" });
+        return;
+      }
+
+      const exam = await Exam.findById(id);
+      if (!exam || exam.status !== "LIVE") {
+        res.status(400).json({ error: "Cannot save: exam is not currently live" });
+        return;
+      }
+
+      const enrolled = await isStudentEnrolledInExam(userCpId, exam);
+      if (!enrolled) {
+        res.status(403).json({ error: "Forbidden: Not enrolled in this exam." });
+        return;
+      }
+
+      const questionObj = findQuestionInExam(exam, questionId);
+      if (!questionObj) {
+        res.status(400).json({ error: "Question does not belong to this exam" });
+        return;
+      }
 
       const session = await ExamSession.findOne({
         examId: id,
@@ -409,20 +701,61 @@ export class LiveExamController {
         return;
       }
 
-      // Update or add answer
+      // Hard server-side exam deadline enforcement
+      const examEndMs = getExamEndTimeMs(exam);
+      if (examEndMs !== null && Date.now() > examEndMs + DEADLINE_GRACE_MS) {
+        await autoFinalizeSingleSession(id as string, session, userCpId);
+        res.status(400).json({ error: "Exam time has ended. Answer rejected and session auto-submitted." });
+        return;
+      }
+
+      // Un-shuffle displayed letter back to canonical A..D before persisting
+      let canonicalOption: OptionLetter | null = selectedOption || null;
+      if (canonicalOption && session.optionsShuffled) {
+        const perm = getOptionPermutation(
+          userCpId,
+          exam._id.toString(),
+          questionId,
+          questionObj.options || []
+        );
+        canonicalOption = mapDisplayedToCanonical(canonicalOption, perm);
+      }
+
+      const now = new Date();
       const existingIdx = session.answers.findIndex(
         (a) => a.questionId.toString() === questionId,
       );
       if (existingIdx >= 0) {
-        if (selectedOption) {
-          session.answers[existingIdx].selectedOption = selectedOption;
+        if (canonicalOption) {
+          const prev = session.answers[existingIdx];
+          if (prev.selectedOption !== canonicalOption) {
+            prev.changeCount = (prev.changeCount || 1) + 1;
+          }
+          prev.selectedOption = canonicalOption;
+          prev.answeredAt = now;
         } else {
-          // Clear answer if option is null
           session.answers.splice(existingIdx, 1);
         }
-      } else if (selectedOption) {
-        session.answers.push({ questionId, selectedOption });
+      } else if (canonicalOption) {
+        session.answers.push({
+          questionId: new Types.ObjectId(questionId),
+          selectedOption: canonicalOption,
+          answeredAt: now,
+          changeCount: 1,
+        });
       }
+
+      // Record IP change on answer save (catches proxy answering even if heartbeat blocked!)
+      const clientIp = getClientIp(req);
+      const clientUa = getUserAgent(req);
+      const ipHist = session.ipHistory || [];
+      const lastIp = ipHist[ipHist.length - 1];
+      if (!lastIp || lastIp.ip !== clientIp || lastIp.userAgent !== clientUa) {
+        ipHist.push({ ip: clientIp, seenAt: now, userAgent: clientUa });
+        if (ipHist.length > 20) ipHist.splice(0, ipHist.length - 20);
+        session.ipHistory = ipHist;
+      }
+      session.heartbeatLastSeen = now;
 
       await session.save();
       res.json({ ok: true });
@@ -431,37 +764,43 @@ export class LiveExamController {
     }
   }
 
-  // 4. Tab Switch Violation
+  // 4. Tab Switch / Security Violation (preserves cumulative totalViolations forever)
   async reportTabSwitch(req: Request, res: Response): Promise<void> {
     try {
       const { id } = req.params;
       const userCpId = (req as any).user.userId;
+      const currentSessionId = (req as any).user.sessionId;
       const { reason } = req.body;
 
-      const session = await ExamSession.findOne({
-        examId: id,
-        studentCpId: userCpId,
-      });
-      if (!session || session.status !== "IN_PROGRESS") return;
+      const [exam, session] = await Promise.all([
+        Exam.findById(id).select("status scheduledAt updatedAt duration maxTabSwitches"),
+        ExamSession.findOne({ examId: id, studentCpId: userCpId }),
+      ]);
 
+      if (!session || session.status !== "IN_PROGRESS") {
+        res.status(200).json({ ignored: true });
+        return;
+      }
+      if (session.lockedSessionId && session.lockedSessionId !== currentSessionId) {
+        res.status(403).json({ error: "Session locked to another device" });
+        return;
+      }
+
+      const maxStrikes = getMaxStrikes(exam);
       session.tabSwitchCount += 1;
+      session.totalViolations = (session.totalViolations ?? Math.max(0, session.tabSwitchCount - 1)) + 1;
       session.tabSwitchLog.push({
         switchedAt: new Date(),
-        reason: reason || "Tab Switch / Screen Blur",
+        reason: String(reason || "Tab Switch / Screen Blur").slice(0, 120),
       });
 
-      if (session.tabSwitchCount >= 5) {
-        session.status = "AUTO_SUBMITTED";
-        session.submittedAt = new Date();
-        await session.save();
-        await Session.updateOne(
-          { userId: userCpId },
-          { isExamLocked: false, lockedExamId: null },
-        );
-        mhtcetEngine.syncPredictionsForExam(id as string, [userCpId]).catch(() => {});
+      if (session.tabSwitchCount >= maxStrikes) {
+        await autoFinalizeSingleSession(id as string, session, userCpId);
         res.json({
           autoSubmitted: true,
-          message: "Exam auto-submitted due to maximum tab switches (5).",
+          warningCount: session.tabSwitchCount,
+          maxTabSwitches: maxStrikes,
+          message: `Exam auto-submitted due to maximum security violations (${maxStrikes}).`,
         });
         return;
       }
@@ -469,7 +808,8 @@ export class LiveExamController {
       await session.save();
       res.json({
         warningCount: session.tabSwitchCount,
-        message: `Warning ${session.tabSwitchCount}/4. Your exam will be auto-submitted on the 5th violation.`,
+        maxTabSwitches: maxStrikes,
+        message: `Warning ${session.tabSwitchCount}/${Math.max(1, maxStrikes - 1)}. Your exam will auto-submit on violation #${maxStrikes}.`,
       });
     } catch (error) {
       res.status(500).json({ error: "Failed to report tab switch" });
@@ -482,6 +822,18 @@ export class LiveExamController {
       const { id } = req.params;
       const userCpId = (req as any).user.userId;
       const currentSessionId = (req as any).user.sessionId;
+
+      const exam = await Exam.findById(id).select("status scheduledAt updatedAt duration classId group");
+      if (!exam) {
+        res.status(404).json({ error: "Exam not found" });
+        return;
+      }
+
+      const enrolled = await isStudentEnrolledInExam(userCpId, exam);
+      if (!enrolled) {
+        res.status(403).json({ error: "Forbidden: Not enrolled in this exam." });
+        return;
+      }
 
       const session = await ExamSession.findOne({
         examId: id,
@@ -496,7 +848,11 @@ export class LiveExamController {
         return;
       }
 
-      session.status = "SUBMITTED";
+      // If past submit grace window, finalize as AUTO_SUBMITTED cleanly
+      const examEndMs = getExamEndTimeMs(exam);
+      const isLate = examEndMs !== null && Date.now() > examEndMs + SUBMIT_GRACE_MS;
+
+      session.status = isLate ? "AUTO_SUBMITTED" : "SUBMITTED";
       session.submittedAt = new Date();
       await session.save();
       await Session.updateOne(
@@ -505,7 +861,11 @@ export class LiveExamController {
       );
       mhtcetEngine.syncPredictionsForExam(id as string, [userCpId]).catch(() => {});
 
-      res.json({ message: "Exam submitted successfully" });
+      res.json({
+        message: isLate
+          ? "Exam deadline had passed — your previously saved answers were auto-submitted."
+          : "Exam submitted successfully",
+      });
     } catch (error) {
       res.status(500).json({ error: "Failed to submit exam" });
     }
@@ -566,8 +926,18 @@ export class LiveExamController {
 
       session.status = examObj.status === "LIVE" ? "IN_PROGRESS" : "PRESENT";
       session.submittedAt = undefined;
-      session.tabSwitchCount = 0; // Reset violation credits!
-      session.hasGrievance = false; // Reset grievance
+      // Preserve cumulative totalViolations & resumeHistory while resetting active strike credits
+      session.totalViolations = Math.max(session.totalViolations ?? 0, session.tabSwitchCount || 0);
+      session.resumeHistory = [
+        ...(session.resumeHistory || []),
+        {
+          resumedAt: new Date(),
+          resumedBy: userCpId,
+          violationsAtResume: session.tabSwitchCount || 0,
+        },
+      ];
+      session.tabSwitchCount = 0;
+      session.hasGrievance = false;
       await session.save();
 
       // Relock the student's main session so they are forced into the exam again if it's LIVE

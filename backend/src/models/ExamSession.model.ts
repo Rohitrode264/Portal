@@ -11,6 +11,26 @@ export interface ITabSwitch {
 export interface IAnswer {
     questionId: Types.ObjectId;
     selectedOption: 'A' | 'B' | 'C' | 'D';
+    answeredAt?: Date;
+    changeCount?: number;
+}
+
+export interface IOfflineGap {
+    startedAt: Date;
+    endedAt: Date;
+    durationSec: number;
+}
+
+export interface IIpEvent {
+    ip: string;
+    seenAt: Date;
+    userAgent?: string;
+}
+
+export interface IResumeEvent {
+    resumedAt: Date;
+    resumedBy: string;
+    violationsAtResume: number;
 }
 
 export interface IExamSession extends Document {
@@ -22,8 +42,15 @@ export interface IExamSession extends Document {
     startedAt?: Date;
     submittedAt?: Date;
     answers: IAnswer[];
-    tabSwitchCount: number; // Max 2 allowed (0, 1, 2)
+    tabSwitchCount: number; // Current active strikes (reset on coordinator resume)
+    totalViolations?: number; // Cumulative strikes — NEVER reset on resume
     tabSwitchLog: ITabSwitch[];
+    resumeHistory?: IResumeEvent[];
+    offlineGaps?: IOfflineGap[];
+    ipHistory?: IIpEvent[];
+    initialIp?: string;
+    initialUserAgent?: string;
+    optionsShuffled?: boolean; // Per-session flag preserving legacy unshuffled exam compatibility
     heartbeatLastSeen?: Date;
     hasGrievance?: boolean;
 }
@@ -36,7 +63,27 @@ const TabSwitchSchema = new Schema<ITabSwitch>({
 
 const AnswerSchema = new Schema<IAnswer>({
     questionId: { type: Schema.Types.ObjectId, required: true },
-    selectedOption: { type: String, enum: ['A', 'B', 'C', 'D'], required: true }
+    selectedOption: { type: String, enum: ['A', 'B', 'C', 'D'], required: true },
+    answeredAt: { type: Date },
+    changeCount: { type: Number, default: 1 }
+}, { _id: false });
+
+const OfflineGapSchema = new Schema<IOfflineGap>({
+    startedAt: { type: Date, required: true },
+    endedAt: { type: Date, required: true },
+    durationSec: { type: Number, required: true }
+}, { _id: false });
+
+const IpEventSchema = new Schema<IIpEvent>({
+    ip: { type: String, required: true },
+    seenAt: { type: Date, required: true },
+    userAgent: { type: String }
+}, { _id: false });
+
+const ResumeEventSchema = new Schema<IResumeEvent>({
+    resumedAt: { type: Date, required: true },
+    resumedBy: { type: String, required: true },
+    violationsAtResume: { type: Number, default: 0 }
 }, { _id: false });
 
 const ExamSessionSchema = new Schema<IExamSession>(
@@ -54,7 +101,14 @@ const ExamSessionSchema = new Schema<IExamSession>(
         submittedAt: { type: Date },
         answers: [AnswerSchema],
         tabSwitchCount: { type: Number, default: 0 },
+        totalViolations: { type: Number, default: 0 },
         tabSwitchLog: { type: [TabSwitchSchema], default: [] },
+        resumeHistory: { type: [ResumeEventSchema], default: [] },
+        offlineGaps: { type: [OfflineGapSchema], default: [] },
+        ipHistory: { type: [IpEventSchema], default: [] },
+        initialIp: { type: String },
+        initialUserAgent: { type: String },
+        optionsShuffled: { type: Boolean },
         heartbeatLastSeen: { type: Date },
         hasGrievance: { type: Boolean, default: false }
     },

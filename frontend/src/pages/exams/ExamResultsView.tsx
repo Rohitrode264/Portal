@@ -1,15 +1,16 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { api } from '../../lib/api';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { ArrowLeft, Trophy, Users, Award, CheckCircle2, AlertCircle, Share2, EyeOff, Download, Printer } from 'lucide-react';
+import { ArrowLeft, Trophy, Users, Award, CheckCircle2, AlertCircle, Share2, EyeOff, Download, Printer, Presentation } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
-import { ExamPaperPrintModal, type PrintableExam } from '../../components/exams/ExamPaperPrintModal';
+import { ExamPaperPrintModal, type PrintableExam, type QuestionPrintStat } from '../../components/exams/ExamPaperPrintModal';
+import { ClassroomDiscussionModal, type DiscussionAnalyticsData } from '../../components/exams/ClassroomDiscussionModal';
 
 type RosterItem = {
   studentCpId: string;
@@ -46,6 +47,7 @@ type ResultData = {
     group: string;
     status: string;
     isResultPublished: boolean;
+  publishMode?: 'FULL' | 'SCORE_ONLY';
     maxMarks: number;
   };
   summary: {
@@ -89,20 +91,70 @@ export function ExamResultsView() {
   const [filterAttendance, setFilterAttendance] = useState<string>('ALL');
   const [printExam, setPrintExam] = useState<PrintableExam | null>(null);
   const [loadingPaper, setLoadingPaper] = useState(false);
+  const [discussionData, setDiscussionData] = useState<DiscussionAnalyticsData | null>(null);
+  const [showDiscussion, setShowDiscussion] = useState(false);
+  const [loadingDiscussion, setLoadingDiscussion] = useState(false);
   const { user } = useAuth();
+  const canDiscuss = user?.role === 'ADMIN' || user?.role === 'TEACHER';
+
+  const fetchDiscussionAnalytics = async (): Promise<DiscussionAnalyticsData | null> => {
+    if (!canDiscuss || !id) return null;
+    if (discussionData) return discussionData;
+    const res = await api.get(`/exams/${id}/discussion-analytics`);
+    setDiscussionData(res.data);
+    return res.data;
+  };
+
+  const handleOpenDiscussion = async () => {
+    if (!canDiscuss) return;
+    if (discussionData) {
+      setShowDiscussion(true);
+      return;
+    }
+    setLoadingDiscussion(true);
+    try {
+      const payload = await fetchDiscussionAnalytics();
+      if (payload) setShowDiscussion(true);
+    } catch (error: any) {
+      toast.error(error.response?.data?.error || 'Failed to load classroom discussion analytics');
+    } finally {
+      setLoadingDiscussion(false);
+    }
+  };
 
   const handleOpenPrintPaper = async () => {
     if (printExam) return;
     setLoadingPaper(true);
     try {
-      const res = await api.get(`/exams/${id}`);
-      setPrintExam(res.data.exam);
+      const [paperRes] = await Promise.all([
+        api.get(`/exams/${id}`),
+        canDiscuss && !discussionData
+          ? fetchDiscussionAnalytics().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      setPrintExam(paperRes.data.exam);
     } catch {
       toast.error('Failed to load exam paper');
     } finally {
       setLoadingPaper(false);
     }
   };
+
+  const printQuestionStats = useMemo<Record<string, QuestionPrintStat> | undefined>(() => {
+    if (!canDiscuss || !discussionData) return undefined;
+    const map: Record<string, QuestionPrintStat> = {};
+    discussionData.questions.forEach((q) => {
+      map[q._id] = {
+        totalAttended: q.totalAttended,
+        accuracyPct: q.accuracyPct,
+        attemptRatePct: q.attemptRatePct,
+        skippedCount: q.skippedCount,
+        topTrapOption: q.topTrapOption,
+        topTrapPct: q.topTrapPct,
+      };
+    });
+    return map;
+  }, [canDiscuss, discussionData]);
 
   useEffect(() => { fetchResults(); }, [id]);
 
@@ -117,19 +169,32 @@ export function ExamResultsView() {
     }
   };
 
-  const handleTogglePublish = async () => {
+  const handleTogglePublish = async (modeOverride?: 'FULL' | 'SCORE_ONLY') => {
     if (!data) return;
-    const nextState = !data.exam.isResultPublished;
+    const nextState = modeOverride ? true : !data.exam.isResultPublished;
+    const nextMode = modeOverride || data.exam.publishMode || 'FULL';
     const msg = nextState
-      ? 'Publish results? Students will immediately see scores, ranks, and mistakes.'
+      ? nextMode === 'SCORE_ONLY'
+        ? 'Publish SCORES & RANKS ONLY? Students will NOT see the question paper or answer key (recommended for reused papers).'
+        : 'Publish FULL results? Students will immediately see scores, ranks, questions, and answer keys.'
       : 'Unpublish results? Students will no longer see their scores.';
     if (!window.confirm(msg)) return;
 
     setPublishing(true);
     try {
-      const res = await api.post(`/exams/${id}/publish-result`, { publish: nextState });
+      const res = await api.post(`/exams/${id}/publish-result`, {
+        publish: nextState,
+        publishMode: nextMode,
+      });
       toast.success(res.data.message || 'Updated result publication status');
-      setData({ ...data, exam: { ...data.exam, isResultPublished: nextState } });
+      setData({
+        ...data,
+        exam: {
+          ...data.exam,
+          isResultPublished: res.data.isResultPublished ?? nextState,
+          publishMode: res.data.publishMode ?? nextMode,
+        },
+      });
     } catch (error: any) {
       toast.error(error.response?.data?.error || 'Failed to update result publication');
     } finally {
@@ -241,6 +306,17 @@ export function ExamResultsView() {
           </div>
 
           <div className="flex items-center gap-3 flex-wrap">
+            {canDiscuss && (
+              <Button
+                variant="primary"
+                size="md"
+                leftIcon={<Presentation size={14} />}
+                onClick={handleOpenDiscussion}
+                disabled={loadingDiscussion}
+              >
+                {loadingDiscussion ? 'Loading...' : 'Discuss in Class'}
+              </Button>
+            )}
             <Button
               variant="outline"
               size="md"
@@ -259,15 +335,34 @@ export function ExamResultsView() {
               Export Excel
             </Button>
             {user?.role === 'ADMIN' && (
-              <Button
-                variant={exam.isResultPublished ? 'outline' : 'success'}
-                size="md"
-                isLoading={publishing}
-                leftIcon={exam.isResultPublished ? <EyeOff size={14} /> : <Share2 size={14} />}
-                onClick={handleTogglePublish}
-              >
-                {exam.isResultPublished ? 'Unpublish Results' : 'Publish Results'}
-              </Button>
+              <>
+                <Button
+                  variant="outline"
+                  size="md"
+                  isLoading={publishing}
+                  onClick={() => handleTogglePublish('SCORE_ONLY')}
+                  title="Publish only score & rank while hiding questions and answer keys"
+                >
+                  {exam.isResultPublished && exam.publishMode === 'SCORE_ONLY'
+                    ? 'Scores Only (Active)'
+                    : 'Publish Scores Only'}
+                </Button>
+                <Button
+                  variant={exam.isResultPublished && exam.publishMode !== 'SCORE_ONLY' ? 'outline' : 'success'}
+                  size="md"
+                  isLoading={publishing}
+                  leftIcon={exam.isResultPublished && exam.publishMode !== 'SCORE_ONLY' ? <EyeOff size={14} /> : <Share2 size={14} />}
+                  onClick={() =>
+                    exam.isResultPublished && exam.publishMode !== 'SCORE_ONLY'
+                      ? handleTogglePublish()
+                      : handleTogglePublish('FULL')
+                  }
+                >
+                  {exam.isResultPublished && exam.publishMode !== 'SCORE_ONLY'
+                    ? 'Unpublish Results'
+                    : 'Publish Full Results'}
+                </Button>
+              </>
             )}
           </div>
         </div>
@@ -515,7 +610,20 @@ export function ExamResultsView() {
         isOpen={Boolean(printExam)}
         onClose={() => setPrintExam(null)}
         exam={printExam}
+        questionStats={canDiscuss ? printQuestionStats : undefined}
       />
+
+      {canDiscuss && (
+        <ClassroomDiscussionModal
+          isOpen={showDiscussion}
+          onClose={() => setShowDiscussion(false)}
+          data={discussionData}
+          onOpenPrint={() => {
+            setShowDiscussion(false);
+            handleOpenPrintPaper();
+          }}
+        />
+      )}
     </DashboardLayout>
   );
 }

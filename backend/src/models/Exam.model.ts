@@ -1,6 +1,7 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
 
 export type ExamStatus = 'DRAFT' | 'LOCKED' | 'PUBLISHED' | 'LIVE' | 'COMPLETED' | 'ARCHIVED';
+export type PublishMode = 'FULL' | 'SCORE_ONLY';
 export type GroupType = 'PCM' | 'PCB';
 export type SubjectType = 'PHYSICS' | 'CHEMISTRY' | 'MATHS' | 'BIOLOGY';
 export type SectionStatus = 'PENDING' | 'IN_PROGRESS' | 'READY';
@@ -44,6 +45,9 @@ export interface IExam extends Document {
     defaultNegativeMarks: number; // default -marks per wrong answer
     coordinatorCpId?: string; // CP ID of exam coordinator assigned to this test
     isResultPublished?: boolean;
+    publishMode?: PublishMode; // FULL (shows answer key) or SCORE_ONLY (hides paper until all batches finish)
+    maxTabSwitches?: number; // Auto-submit strike limit (default 3 for new exams; fallback 5 on legacy exams)
+    shuffleOptions?: boolean; // Per-student deterministic A/B/C/D option shuffling
     sections: IExamSection[];
     createdAt: Date;
     updatedAt: Date;
@@ -98,6 +102,9 @@ const ExamSchema = new Schema<IExam>(
         defaultNegativeMarks: { type: Number, default: 1, min: 0 },
         coordinatorCpId: { type: String, sparse: true },
         isResultPublished: { type: Boolean, default: false },
+        publishMode: { type: String, enum: ['FULL', 'SCORE_ONLY'], default: 'FULL' },
+        maxTabSwitches: { type: Number, min: 1, max: 10 },
+        shuffleOptions: { type: Boolean },
         sections: [ExamSectionSchema]
     },
     { timestamps: true, collection: 'portal_exams' }

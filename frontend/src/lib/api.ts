@@ -80,6 +80,9 @@ api.interceptors.response.use(
 
         const newAccessToken = response.data.accessToken;
         localStorage.setItem('portal_token', newAccessToken);
+        if (response.data.refreshToken) {
+          localStorage.setItem('portal_refresh_token', response.data.refreshToken);
+        }
         
         processQueue(null, newAccessToken);
         

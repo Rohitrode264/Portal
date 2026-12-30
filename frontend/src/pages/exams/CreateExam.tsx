@@ -48,6 +48,8 @@ export function CreateExam() {
     defaultMarks: 4,
     defaultNegativeMarks: 1,
     coordinatorCpId: '',
+    maxTabSwitches: 3,
+    shuffleOptions: true,
   });
 
   useEffect(() => {
@@ -595,6 +597,59 @@ export function CreateExam() {
                     </p>
                   </div>
                 )}
+
+                {/* Anti-Cheat Proctoring Controls */}
+                <div className="mt-4 pt-4 border-t border-outline-variant/65 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-[12px] font-bold uppercase tracking-wider text-on-surface-variant flex items-center gap-1.5">
+                      <ShieldCheck size={14} className="text-on-surface" />
+                      Proctoring &amp; Anti-Cheat
+                    </p>
+                    <Badge variant="default" size="sm">Recommended: 3 strikes</Badge>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="rounded-2xl bg-surface-container-low border border-outline-variant/70 p-3.5 space-y-2">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-on-surface-variant block">
+                        Max Security Strikes
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        {[1, 2, 3, 5].map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => set('maxTabSwitches', cnt)}
+                            className={`flex-1 h-9 rounded-full text-xs font-bold transition-all cursor-pointer border ${
+                              form.maxTabSwitches === cnt
+                                ? 'bg-primary border-primary text-on-primary'
+                                : 'bg-surface-container-lowest border-outline-variant text-on-surface-variant hover:text-on-surface'
+                            }`}
+                          >
+                            {cnt}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-on-surface-variant">
+                        Auto-submits immediately on violation #{form.maxTabSwitches}.
+                      </p>
+                    </div>
+
+                    <label className="rounded-2xl bg-surface-container-low border border-outline-variant/70 p-3.5 flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.shuffleOptions}
+                        onChange={(e) => set('shuffleOptions', e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-[var(--md-sys-color-primary)]"
+                      />
+                      <span className="text-[12px] text-on-surface-variant leading-snug">
+                        <strong className="text-on-surface font-semibold block">
+                          Shuffle A/B/C/D options per student
+                        </strong>
+                        Stops whispering or texting option letters between nearby phones.
+                      </span>
+                    </label>
+                  </div>
+                </div>
               </div>
             </section>
 

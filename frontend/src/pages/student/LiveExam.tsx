@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { api } from '../../lib/api';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
 import {
   Loader2,
   AlertTriangle,
@@ -30,6 +31,7 @@ export function LiveExam() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { isDark, toggleTheme } = useTheme();
+  const { user } = useAuth();
   const [exam, setExam] = useState<any>(null);
   const [sessionData, setSessionData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -56,12 +58,61 @@ export function LiveExam() {
   const [tourRect, setTourRect] = useState<{ top: number; left: number; width: number; height: number } | null>(null);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
 
-  // Tab tracking
+  // Tab tracking & dynamic strike limit
   const [warningCount, setWarningCount] = useState(0);
+  const [maxStrikes, setMaxStrikes] = useState(3);
   const [isBlurred, setIsBlurred] = useState(false);
   const [isSplitScreen, setIsSplitScreen] = useState(false);
-  const initialWidth = useRef(window.innerWidth);
-  const initialHeight = useRef(window.innerHeight);
+  const [watermarkOffset, setWatermarkOffset] = useState({ x: 0, y: 0, ts: '' });
+  const lastViolationAtRef = useRef<number>(0);
+  const hasExamLoadedRef = useRef(false);
+  const isReportingRef = useRef(false);
+
+  // Subtle moving watermark timestamp (traces screenshots/camera photos to exact student)
+  useEffect(() => {
+    const updateWm = () => {
+      const now = new Date();
+      setWatermarkOffset({
+        x: Math.floor(Math.random() * 28) - 14,
+        y: Math.floor(Math.random() * 24) - 12,
+        ts: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      });
+    };
+    updateWm();
+    const t = setInterval(updateWm, 25000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Orientation-safe screen-ratio check: catches pre-opened split-screen on Android/desktop
+  // without breaking normal portrait <-> landscape rotation or browser chrome bars.
+  const isLikelySplitScreenNow = useCallback(() => {
+    const screenW = window.screen?.availWidth || window.screen?.width || 0;
+    const screenH = window.screen?.availHeight || window.screen?.height || 0;
+    if (!screenW || !screenH) return false;
+
+    const viewW = window.visualViewport?.width || window.innerWidth;
+    const viewH = window.visualViewport?.height || window.innerHeight;
+    const viewArea = viewW * viewH;
+    const screenArea = screenW * screenH;
+
+    // On mobile/tablet, a legitimate full-screen browser covers ~62%+ of screen area
+    // (accounting for status bar + browser address bar). Half-screen split-screen drops below ~52%.
+    return viewArea / screenArea < 0.54;
+  }, []);
+
+  // Request Fullscreen gracefully on Android Chrome & desktop (skip silently on iPhone Safari)
+  const requestAndroidFullscreen = useCallback(() => {
+    try {
+      const isIphone = /iPhone|iPod/i.test(navigator.userAgent);
+      if (isIphone) return;
+      const el: any = document.documentElement;
+      if (!document.fullscreenElement && typeof el.requestFullscreen === 'function') {
+        Promise.resolve(el.requestFullscreen()).catch(() => {});
+      }
+    } catch {
+      // Ignore unsupported fullscreen APIs
+    }
+  }, []);
   
   // Use NoSleep.js for broad mobile support (works over HTTP and iOS)
   const noSleepRef = useRef<any>(null);
@@ -95,88 +146,113 @@ export function LiveExam() {
     }
   }, []);
 
-  // Heartbeat interval
+  // Heartbeat interval — 20s ± 3s jittered for low t4g.small CPU pressure & burst-free scaling
   useEffect(() => {
     if (!exam || !sessionData) return;
-    const interval = setInterval(async () => {
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout>;
+
+    const ping = async () => {
       try {
         const res = await api.post(`/live-exams/${id}/heartbeat`);
         if (res.data?.ended) {
           toast.error(res.data.message || 'Your exam was concluded by the administrator.', { duration: 6000 });
           releaseWakeLock();
           navigate('/dashboard', { replace: true });
+          return;
         }
       } catch (err: any) {
         if (err.response?.status === 400 && err.response?.data?.error?.includes('No active exam session')) {
           toast.error('Your exam session has ended.', { duration: 6000 });
           releaseWakeLock();
           navigate('/dashboard', { replace: true });
-        } else {
-          console.warn('Heartbeat failed');
+          return;
         }
       }
-    }, 10000);
-    return () => clearInterval(interval);
+      if (!cancelled) {
+        const jitterMs = Math.floor(Math.random() * 6000) - 3000; // 17s..23s
+        timeoutId = setTimeout(ping, 20000 + jitterMs);
+      }
+    };
+
+    const initialJitter = Math.floor(Math.random() * 4000) + 16000;
+    timeoutId = setTimeout(ping, initialJitter);
+    return () => {
+      cancelled = true;
+      clearTimeout(timeoutId);
+    };
   }, [exam, sessionData, id, navigate, releaseWakeLock]);
 
-  // Tab Switch & Overlay Tracker
+  // Tab Switch, Blur, Split-Screen & Fullscreen-Exit Tracker (debounced 1.5s — no double-charging!)
   const handleVisibilityChange = useCallback(async (reason?: string) => {
-    if (document.hidden || reason) {
+    const isLeaving = document.hidden || Boolean(reason);
+    if (isLeaving) {
       setIsBlurred(true);
+      const now = Date.now();
+      // Dedupe simultaneous blur + visibilitychange + fullscreenchange events within 1.5s
+      if (now - lastViolationAtRef.current < 1500 || isReportingRef.current) {
+        return;
+      }
+      lastViolationAtRef.current = now;
+      isReportingRef.current = true;
       try {
-        const res = await api.post(`/live-exams/${id}/tab-switch`, { 
-          reason: reason || (document.hidden ? 'Tab Switch / Background App' : 'Screen Focus Lost') 
+        const res = await api.post(`/live-exams/${id}/tab-switch`, {
+          reason: reason || (document.hidden ? 'Tab Switch / Background App' : 'Screen Focus Lost'),
         });
-        if (res.data.autoSubmitted) {
+        if (res.data?.ignored) return;
+        if (res.data?.maxTabSwitches) setMaxStrikes(res.data.maxTabSwitches);
+        if (res.data?.autoSubmitted) {
           toast.error(res.data.message, { duration: 10000 });
           releaseWakeLock();
           navigate('/dashboard', { replace: true });
-        } else {
+        } else if (typeof res.data?.warningCount === 'number') {
           setWarningCount(res.data.warningCount);
           toast.error(res.data.message, { duration: 5000, icon: '🚨' });
         }
       } catch (err) {
         console.error('Tab switch report failed', err);
+      } finally {
+        isReportingRef.current = false;
       }
     } else {
-      setTimeout(() => { 
-        if (!document.hidden) {
+      setTimeout(() => {
+        if (!document.hidden && !isLikelySplitScreenNow()) {
           setIsBlurred(false);
           if (sessionData?.status === 'IN_PROGRESS') {
             requestWakeLock();
           }
         }
-      }, 400);
+      }, 350);
     }
-  }, [id, navigate, sessionData, requestWakeLock, releaseWakeLock]);
+  }, [id, navigate, sessionData, requestWakeLock, releaseWakeLock, isLikelySplitScreenNow]);
 
   useEffect(() => {
     if (!exam || !sessionData) return;
-    
+
+    // Immediately detect pre-opened split-screen as soon as exam loads
+    if (isLikelySplitScreenNow()) {
+      setIsSplitScreen(true);
+    }
+
     const onVisibilityChange = () => handleVisibilityChange();
     document.addEventListener('visibilitychange', onVisibilityChange);
-    
+
     const handleBlur = () => {
       setIsBlurred(true);
       handleVisibilityChange('Screen Focus Lost / Blur');
     };
     const handleFocus = () => {
-      setTimeout(() => { 
-        if (!document.hidden) {
+      setTimeout(() => {
+        if (!document.hidden && !isLikelySplitScreenNow()) {
           setIsBlurred(false);
           if (sessionData?.status === 'IN_PROGRESS') {
             requestWakeLock();
           }
         }
-      }, 400);
+      }, 350);
     };
     const handleResize = () => {
-      const currentArea = window.innerWidth * window.innerHeight;
-      const initialArea = initialWidth.current * initialHeight.current;
-      
-      // If the screen area shrinks by more than 15%, it's likely a split-screen or resize.
-      // Simply rotating the device will preserve the total screen area!
-      if (currentArea < initialArea * 0.85) {
+      if (isLikelySplitScreenNow()) {
         if (!isSplitScreen) {
           setIsSplitScreen(true);
           handleVisibilityChange('Split-screen / Window Resize Detected');
@@ -185,18 +261,28 @@ export function LiveExam() {
         setIsSplitScreen(false);
       }
     };
+    const handleFullscreenChange = () => {
+      const isIphone = /iPhone|iPod/i.test(navigator.userAgent);
+      if (!isIphone && hasExamLoadedRef.current && !showRules && !document.fullscreenElement) {
+        handleVisibilityChange('Exited Fullscreen Mode');
+      }
+    };
 
     window.addEventListener('blur', handleBlur);
     window.addEventListener('focus', handleFocus);
     window.addEventListener('resize', handleResize);
+    window.visualViewport?.addEventListener('resize', handleResize);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('resize', handleResize);
+      window.visualViewport?.removeEventListener('resize', handleResize);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
     };
-  }, [exam, sessionData, handleVisibilityChange, isSplitScreen, requestWakeLock]);
+  }, [exam, sessionData, handleVisibilityChange, isSplitScreen, requestWakeLock, isLikelySplitScreenNow, showRules]);
 
 
   useEffect(() => {
@@ -228,6 +314,8 @@ export function LiveExam() {
         }
 
         setWarningCount(res.data.session.tabSwitchCount || 0);
+        setMaxStrikes(res.data.session.maxTabSwitches || res.data.exam.maxTabSwitches || 3);
+        hasExamLoadedRef.current = true;
         setTimeLeft(res.data.exam.remainingSeconds ?? res.data.exam.duration * 60);
       }
     } catch (error: any) {
@@ -680,13 +768,13 @@ export function LiveExam() {
                 Please read the following instructions carefully before starting your exam. Violation of these rules will result in immediate penalties.
               </p>
               
-              <div className="bg-red-50 border border-red-100 rounded-2xl p-4 flex gap-3 shadow-sm">
+                <div className="bg-red-50 border border-red-100 rounded-2xl p-4 flex gap-3 shadow-sm">
                 <div className="mt-0.5"><AlertTriangle size={18} className="text-red-500" /></div>
                 <div>
                   <h3 className="text-sm font-bold text-red-800 uppercase tracking-tight mb-1">Violation Credits System</h3>
                   <p className="text-xs text-red-700 leading-relaxed font-medium">
-                    You have exactly <strong>5 violation credits</strong>. Every time you leave the exam screen, switch tabs, open another app, or trigger a split-screen, 1 credit is deducted. 
-                    <strong> When all 5 credits are ruined, your test will auto-submit immediately.</strong>
+                    You have exactly <strong>{maxStrikes} violation credit{maxStrikes === 1 ? '' : 's'}</strong>. Every time you leave the exam screen, switch tabs, exit fullscreen, open another app, or trigger split-screen, 1 credit is deducted. 
+                    <strong> On violation #{maxStrikes}, your test auto-submits immediately.</strong>
                   </p>
                 </div>
               </div>
@@ -694,19 +782,19 @@ export function LiveExam() {
               <div className="space-y-4 pt-2">
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 shadow-inner">1</div>
-                  <p className="text-xs text-gray-700 font-medium leading-relaxed"><strong>No Tab Switching:</strong> Navigating away from the test tab will trigger a security alert and deduct a violation credit.</p>
+                  <p className="text-xs text-gray-700 font-medium leading-relaxed"><strong>Turn ON Do Not Disturb:</strong> Silence calls and WhatsApp popups before starting so accidental notifications don&apos;t cost a strike.</p>
                 </div>
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 shadow-inner">2</div>
-                  <p className="text-xs text-gray-700 font-medium leading-relaxed"><strong>No Split Screen / Resize:</strong> Resizing the window or opening split-screen apps (like WhatsApp, AI assistants, or floating calculators) is strictly prohibited.</p>
+                  <p className="text-xs text-gray-700 font-medium leading-relaxed"><strong>No Tab Switching or Floating Apps:</strong> Leaving this tab, pulling down overlays, or opening AI assistants triggers an instant security strike and hides the question.</p>
                 </div>
                 <div className="flex gap-3 items-start">
                   <div className="w-6 h-6 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 shadow-inner">3</div>
-                  <p className="text-xs text-gray-700 font-medium leading-relaxed"><strong>Do Not Close the Browser:</strong> If you accidentally close the browser, your session will be locked, and you must report to the coordinator.</p>
+                  <p className="text-xs text-gray-700 font-medium leading-relaxed"><strong>Stay Online &amp; Fullscreen:</strong> Going offline for over 40s or exiting fullscreen is logged and flagged live to the invigilator. Options are shuffled uniquely per student.</p>
                 </div>
                 <div className="flex gap-3 items-start p-3 bg-amber-50 border border-amber-200 rounded-xl">
                   <div className="w-6 h-6 rounded-full bg-amber-200 text-amber-800 flex items-center justify-center font-bold text-xs shrink-0 mt-0.5 shadow-inner">4</div>
-                  <p className="text-xs text-amber-900 font-medium leading-relaxed"><strong>Turn Off Auto-Rotate:</strong> Please ensure your device's screen rotation is locked/disabled before starting. Screen rotations can disrupt your exam interface.</p>
+                  <p className="text-xs text-amber-900 font-medium leading-relaxed"><strong>Turn Off Auto-Rotate:</strong> Lock your phone&apos;s screen rotation before starting. Each screen also carries a faint watermark tied to your ID.</p>
                 </div>
               </div>
             </div>
@@ -715,6 +803,7 @@ export function LiveExam() {
                 onClick={() => {
                   setShowRules(false);
                   requestWakeLock();
+                  requestAndroidFullscreen();
                   setTourStep(0);
                   setShowTour(true);
                 }}
@@ -728,26 +817,63 @@ export function LiveExam() {
         document.body
       )}
 
-      {/* ── Security Overlay Redesign (Google Standard) ── */}
+      {/* ── Translucent Student Identity Watermark (deters screenshots / photo leaks) ── */}
+      {!showRules && user && createPortal(
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-[45] pointer-events-none overflow-hidden select-none opacity-[0.065] dark:opacity-[0.08]"
+        >
+          <div
+            className="w-[150%] h-[150%] -ml-[25%] -mt-[25%] flex flex-wrap items-center justify-around gap-y-20 gap-x-12 -rotate-[24deg] transition-transform duration-1000"
+            style={{ transform: `translate(${watermarkOffset.x}px, ${watermarkOffset.y}px) rotate(-24deg)` }}
+          >
+            {Array.from({ length: 18 }).map((_, idx) => (
+              <span
+                key={idx}
+                className="font-mono font-bold text-[12px] sm:text-[13px] tracking-widest text-on-surface whitespace-nowrap uppercase"
+              >
+                {user.cpId} · {user.name} · {watermarkOffset.ts}
+              </span>
+            ))}
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ── Security Overlay Redesign (Opaque Shield hides question immediately!) ── */}
       {(isBlurred || isSplitScreen) && createPortal(
-        <div className="fixed inset-0 z-[100] bg-white/90 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center select-none">
-          <div className="bg-white border border-gray-200 shadow-2xl rounded-3xl p-8 max-w-lg w-full flex flex-col items-center">
-            <div className="w-20 h-20 bg-red-50 rounded-full flex items-center justify-center mb-6 border border-red-100 animate-pulse shadow-inner">
-              <AlertTriangle className="text-red-500" size={40} />
+        <div className="fixed inset-0 z-[100] bg-surface flex flex-col items-center justify-center p-6 text-center select-none">
+          <div className="bg-surface-container-lowest border border-outline-variant shadow-2xl rounded-3xl p-8 max-w-lg w-full flex flex-col items-center">
+            <div className="w-20 h-20 bg-error-container rounded-full flex items-center justify-center mb-6 border border-error/25 animate-pulse">
+              <AlertTriangle className="text-error" size={40} />
             </div>
-            <h2 className="text-2xl sm:text-3xl font-black tracking-tight mb-3 text-gray-900 uppercase">
+            <h2 className="text-2xl sm:text-3xl font-black tracking-tight mb-3 text-on-surface uppercase">
               {isSplitScreen ? 'Split-Screen Detected' : 'Screen Focus Lost'}
             </h2>
-            <p className="text-sm text-gray-500 max-w-md leading-relaxed font-semibold mb-8">
-              {isSplitScreen 
-                ? 'Opening split-screen apps, resizing the window, or floating AI assistants (Gemini/WhatsApp) is strictly prohibited. Restore full-screen mode instantly.'
-                : 'Holding the navigation bar (Circle to Search), taking screenshots, or switching tabs causes an instant security violation. Your action has been logged.'}
+            <p className="text-sm text-on-surface-variant max-w-md leading-relaxed font-semibold mb-8">
+              {isSplitScreen
+                ? 'Please exit split-screen / resize mode and open the exam in full screen to continue.'
+                : 'Leaving the exam screen, exiting fullscreen, or opening overlays is strictly prohibited. Your action has been logged.'}
             </p>
-            <div className="bg-red-50 border border-red-200 px-6 py-4 rounded-2xl w-full text-center">
-              <p className="text-xs font-bold text-red-500 uppercase tracking-widest mb-1">Violation Strike</p>
-              <p className="text-2xl font-black text-red-600 font-mono">{warningCount} / 5</p>
-              <p className="text-[11px] text-red-400 font-bold uppercase tracking-wider mt-1">Auto-submit on 5th violation</p>
+            <div className="bg-error-container/60 border border-error/30 px-6 py-4 rounded-2xl w-full text-center">
+              <p className="text-xs font-bold text-error uppercase tracking-widest mb-1">Violation Strike</p>
+              <p className="text-2xl font-black text-error font-mono">{warningCount} / {maxStrikes}</p>
+              <p className="text-[11px] text-error/85 font-bold uppercase tracking-wider mt-1">Auto-submit on violation #{maxStrikes}</p>
             </div>
+            {!isSplitScreen && (
+              <button
+                type="button"
+                onClick={() => {
+                  requestAndroidFullscreen();
+                  if (!document.hidden && !isLikelySplitScreenNow()) {
+                    setIsBlurred(false);
+                  }
+                }}
+                className="mt-5 px-5 h-10 rounded-full bg-primary text-on-primary text-xs font-bold cursor-pointer"
+              >
+                Return to Exam
+              </button>
+            )}
           </div>
         </div>,
         document.body
@@ -785,24 +911,24 @@ export function LiveExam() {
             </button>
 
             {(() => {
-              const creditsLeft = Math.max(0, 5 - warningCount);
+              const creditsLeft = Math.max(0, maxStrikes - warningCount);
               return (
                 <div
                   title="Remaining anti-cheat credits"
                   className={`px-2 sm:px-2.5 h-8 rounded-lg flex items-center gap-1 text-[11px] sm:text-xs font-semibold border ${
-                    creditsLeft >= 4
+                    creditsLeft >= Math.max(2, maxStrikes - 1)
                       ? 'bg-tertiary-container text-on-tertiary-container border-tertiary/35'
                       : creditsLeft >= 2
                       ? 'bg-warning-container text-on-warning-container border-warning/35'
                       : 'bg-error-container text-on-error-container border-error/35 animate-pulse'
                   }`}
                 >
-                  {creditsLeft >= 4 ? (
+                  {creditsLeft >= Math.max(2, maxStrikes - 1) ? (
                     <ShieldCheck size={13} />
                   ) : (
                     <ShieldAlert size={13} />
                   )}
-                  <span className="font-mono tabular-nums">{creditsLeft}/5</span>
+                  <span className="font-mono tabular-nums">{creditsLeft}/{maxStrikes}</span>
                 </div>
               );
             })()}
